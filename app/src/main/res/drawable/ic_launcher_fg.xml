@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A sun rising over the horizon -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFF3D6" android:pathData="M34,64 a20,20 0 0,1 40,0 Z" />
+    <path android:fillColor="#FFF3D6" android:pathData="M28,66h52v3H28z" />
+    <path android:fillColor="#CCFFF3D6" android:pathData="M53,32h2v8h-2zM33.4,40.6l1.4,-1.4 5.7,5.7 -1.4,1.4zM67.5,45l5.7,-5.7 1.4,1.4 -5.7,5.7zM36,73h36v2.5H36zM44,79h20v2.5H44z" />
+</vector>
