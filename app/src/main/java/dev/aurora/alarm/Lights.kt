@@ -32,9 +32,12 @@ object Lights {
     fun stepSec(totalSec: Int) = (totalSec / 40).coerceIn(10, 30)
 
     /** Body for light.turn_on: fade to [pct]% over [transitionSec] seconds. */
-    fun turnOnBody(entities: List<String>, pct: Int, transitionSec: Int): String = Json.write(
-        mapOf("entity_id" to entities, "brightness_pct" to pct.coerceIn(1, 100), "transition" to transitionSec.coerceIn(0, 3600))
-    )
+    fun turnOnBody(entities: List<String>, pct: Int, transitionSec: Int): String {
+        val m = linkedMapOf<String, Any?>("entity_id" to entities, "brightness_pct" to pct.coerceIn(1, 100))
+        // Only when asked: some lamps react badly to a transition, and Aurora steps slowly anyway.
+        if (transitionSec > 0) m["transition"] = transitionSec.coerceAtMost(3600)
+        return Json.write(m)
+    }
 
     fun parseLights(json: String): List<Light> {
         val list = Json.parse(json) as? List<*> ?: return emptyList()
@@ -63,6 +66,7 @@ object Lights {
     private fun explain(code: Int) = when (code) {
         401, 403 -> "Home Assistant weigerde de token. Maak een nieuwe aan."
         404 -> "Dit adres is geen Home Assistant."
+        400 -> "Home Assistant weigerde de opdracht (fout 400). Bestaat de lamp nog?"
         else -> "Home Assistant antwoordde met fout $code."
     }
 

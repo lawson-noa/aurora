@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
 import dev.aurora.alarm.Alarm
+import dev.aurora.alarm.LightService
 import dev.aurora.alarm.Lights
 import dev.aurora.alarm.RingService
 import dev.aurora.alarm.Schedule
@@ -159,7 +160,8 @@ class AlarmActivity : Activity() {
                     row("Begint", "${Dialogs.minutes(a.lightsMin)} voor de wekker, van 1% naar ${a.lightsPct}%", ui.bubble("schedule", Pal.ACCENT)) {
                         Dialogs.choose(this@AlarmActivity, "Lampen beginnen", listOf(1, 5, 10, 15, 20, 30, 45, 60).map { Dialogs.minutes(it) + " vooraf" to it }, a.lightsMin) { set(a.copy(lightsMin = it)) }
                     }
-                    buttons("Nu testen (10 s)" to { testLights() })
+                    if (store.lightsStatus.isNotBlank()) info("Laatste keer: " + store.lightsStatus, "info")
+                    buttons("Test: zonsopgang in 1 minuut" to { testLights() })
                 }
             }
         }
@@ -244,9 +246,7 @@ class AlarmActivity : Activity() {
 
     private fun testLights() {
         if (a.lightsEntities.isEmpty()) { Toast.makeText(this, "Kies eerst lampen.", Toast.LENGTH_SHORT).show(); return }
-        Thread {
-            val err = Lights.turnOn(store.haUrl, store.haToken, a.lightsEntities, a.lightsPct, 10)
-            runOnUiThread { Toast.makeText(this, err ?: "Lampen gaan in 10 s naar ${a.lightsPct}%", Toast.LENGTH_LONG).show() }
-        }.start()
+        LightService.test(this, a, 60)
+        Toast.makeText(this, "Je lampen gaan nu in 1 minuut van 1% naar ${a.lightsPct}%. Volg het in je meldingen.", Toast.LENGTH_LONG).show()
     }
 }

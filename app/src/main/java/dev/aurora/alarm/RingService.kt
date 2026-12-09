@@ -333,7 +333,7 @@ class RingService : Service() {
      * During a phone call a soft beep plays in your ear instead; the full alarm starts when the call ends.
      */
     private fun playSound(sound: String, rampSec: Int, volumePct: Int) {
-        if (inCall()) {
+        if (inCall() && !store.fullDuringCall) {
             pending = Triple(sound, rampSec, volumePct)
             main.post(callBeep)
             return
@@ -365,6 +365,13 @@ class RingService : Service() {
         } catch (e: Exception) { null }
         val mp = tryPlay(uri) ?: soundUri("")?.let { tryPlay(it) } ?: return
         player = mp
+        if (inCall()) {
+            // In a call Android would play the alarm quietly in the earpiece: send it to the loudspeaker.
+            try {
+                if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    ?.let { mp.setPreferredDevice(it) }
+            } catch (e: Exception) { }
+        }
         // Starts clearly audible (25%) and reaches full volume after rampSec.
         val from = 0.25f
         val begin = System.currentTimeMillis()
@@ -387,7 +394,7 @@ class RingService : Service() {
         override fun run() {
             val p = pending ?: return
             if (Ringing.mode == Ringing.Mode.NONE) return
-            if (!inCall()) {
+            if (!inCall() || store.fullDuringCall) {
                 tone?.release(); tone = null
                 playSound(p.first, p.second, p.third)
                 return

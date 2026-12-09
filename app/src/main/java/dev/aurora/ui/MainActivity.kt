@@ -418,6 +418,7 @@ class MainActivity : Activity() {
 
         ui.section(c, "Tijdens het rinkelen")
         ui.card(c) {
+            switch("Volledige wekker tijdens een telefoongesprek", "Speelt luid via de luidspreker, zoals Sleep. Uit: een zachte pieptoon in je oor", { store.fullDuringCall }) { store.fullDuringCall = it }
             switch("Ingedrukt houden om uit te zetten", "Zo zet je hem niet half slapend per ongeluk uit", { store.holdToDismiss }) { store.holdToDismiss = it }
             row("Vanzelf snoozen na", Dialogs.minutes(store.autoSnoozeMin), ui.bubble("update", Pal.ACCENT)) {
                 Dialogs.choose(this@MainActivity, "Vanzelf snoozen na", listOf(3, 5, 10, 15, 20, 30).map { Dialogs.minutes(it) to it }, store.autoSnoozeMin) { store.autoSnoozeMin = it; showTab(3, true) }

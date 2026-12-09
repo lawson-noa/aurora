@@ -22,6 +22,14 @@ class LightService : Service() {
         private const val ID = 3
         private const val ACTION_STOP = "dev.aurora.lights.STOP"
 
+        /** Test from the editor: the real step-by-step ramp, squeezed into [seconds]. */
+        fun test(ctx: Context, a: Alarm, seconds: Int) {
+            try {
+                ctx.startForegroundService(Intent(ctx, LightService::class.java)
+                    .putExtra("alarm", Alarm.listToJson(listOf(a))).putExtra("seconds", seconds))
+            } catch (e: Exception) { }
+        }
+
         fun start(ctx: Context, alarmId: Int) {
             try { ctx.startForegroundService(Intent(ctx, LightService::class.java).putExtra(Scheduler.EXTRA_ID, alarmId)) } catch (e: Exception) { }
         }
@@ -50,14 +58,15 @@ class LightService : Service() {
 
         if (intent?.action == ACTION_STOP) { done(); return START_NOT_STICKY }
         val store = Store.of(this)
-        val a = store.alarm(intent?.getIntExtra(Scheduler.EXTRA_ID, -1) ?: -1)
+        val test = intent?.getStringExtra("alarm")?.let { Alarm.listFromJson(it).firstOrNull() }
+        val a = test ?: store.alarm(intent?.getIntExtra(Scheduler.EXTRA_ID, -1) ?: -1)
         if (a == null || a.lightsEntities.isEmpty() || !store.haConfigured) { done(); return START_NOT_STICKY }
 
         bg.removeCallbacksAndMessages(null)
-        val totalMs = a.lightsMin * 60_000L
+        val totalMs = if (test != null) intent!!.getIntExtra("seconds", 60) * 1000L else a.lightsMin * 60_000L
         wake?.let { if (it.isHeld) it.release() }
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aurora:lights").apply { acquire(totalMs + 120_000) }
-        val stepMs = Lights.stepSec(a.lightsMin * 60) * 1000L
+        val stepMs = if (test != null) 3000L else Lights.stepSec(a.lightsMin * 60) * 1000L
         val from = System.currentTimeMillis()
         val base = store.haUrl; val token = store.haToken
 
@@ -67,22 +76,36 @@ class LightService : Service() {
                 if (lamps == null) {
                     // Only lamps that are off: if you already switched one on, Aurora won't change it.
                     val (all, err) = Lights.list(base, token)
-                    lamps = if (err != null) a.lightsEntities else a.lightsEntities.filter { id -> all.none { it.id == id && it.on } }
-                    if (lamps!!.isEmpty()) { done(); return }
+                    if (err != null) { status("Geen verbinding", err); done(); return }
+                    // In a test, lamps that are on are dimmed to 1% first so you see the whole sunrise.
+                    lamps = if (test != null) a.lightsEntities else a.lightsEntities.filter { id -> all.none { it.id == id && it.on } }
+                    if (lamps!!.isEmpty()) { status("Lampen stonden al aan", "Aurora laat ze met rust."); done(); return }
                 }
                 val f = ((System.currentTimeMillis() - from).toFloat() / totalMs.coerceAtLeast(1)).coerceIn(0f, 1f)
                 val pct = Lights.rampPct(a.lightsPct, f)
-                Lights.turnOn(base, token, lamps!!, pct, (stepMs / 1000).toInt())
-                if (f >= 1f) done() else bg.postDelayed(this, stepMs)
+                val err = Lights.turnOn(base, token, lamps!!, pct, 0)
+                if (err != null) { status("Lampen reageren niet", err); done(); return }
+                status("Lampen op $pct%", "Gaan langzaam naar ${a.lightsPct}%")
+                if (f >= 1f) { status("Lampen staan op ${a.lightsPct}%", "Zonsopgang klaar"); done() } else bg.postDelayed(this, stepMs)
             }
         })
         return START_NOT_STICKY
     }
 
+    /** Shows progress or the error in the notification, and keeps it for the editor. */
+    private fun status(title: String, text: String) {
+        Store.of(this).lightsStatus = "$title · $text"
+        val n = Notification.Builder(this, Notes.CH_LIGHTS)
+            .setSmallIcon(R.drawable.ic_stat_alarm).setContentTitle(title).setContentText(text)
+            .setOnlyAlertOnce(true).setColor(0xFFFFA26B.toInt()).build()
+        try { getSystemService(android.app.NotificationManager::class.java).notify(ID, n) } catch (e: Exception) { }
+    }
+
     private fun done() {
         bg.removeCallbacksAndMessages(null)
         wake?.let { if (it.isHeld) it.release() }
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        // Keep the last message visible a moment when something went wrong.
+        stopForeground(STOP_FOREGROUND_DETACH)
         stopSelf()
     }
 

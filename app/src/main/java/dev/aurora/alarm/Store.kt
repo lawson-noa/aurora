@@ -79,7 +79,13 @@ class Store private constructor(ctx: Context) {
     /** Hold the dismiss button instead of tapping it, so you can't turn it off half asleep. */
     var holdToDismiss: Boolean get() = sp.getBoolean("hold_dismiss", true); set(v) = sp.edit().putBoolean("hold_dismiss", v).apply()
 
+    /** Ring the full alarm during a phone call (like Sleep as Android) instead of a soft beep. */
+    var fullDuringCall: Boolean get() = sp.getBoolean("full_in_call", true); set(v) = sp.edit().putBoolean("full_in_call", v).apply()
+
     // ---------- Home Assistant ----------
+
+    /** What the lights did last time, for the editor. */
+    var lightsStatus: String get() = sp.getString("lights_status", "") ?: ""; set(v) = sp.edit().putString("lights_status", v).apply()
 
     var haUrl: String get() = sp.getString("ha_url", "") ?: ""; set(v) = sp.edit().putString("ha_url", v.trim()).apply()
     var haToken: String

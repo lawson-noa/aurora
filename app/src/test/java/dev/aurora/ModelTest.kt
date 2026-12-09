@@ -111,6 +111,7 @@ class ModelTest {
         assertEquals("http://10.0.0.20:8123", Lights.normalizeBase("http://10.0.0.20:8123/"))
         val body = Json.parse(Lights.turnOnBody(listOf("light.a"), 150, 900))
         assertEquals(100L, body.path("brightness_pct")); assertEquals(900L, body.path("transition")); assertEquals("light.a", body.path("entity_id", 0))
+        assertNull(Json.parse(Lights.turnOnBody(listOf("light.a"), 5, 0)).path("transition"))
         val lights = Lights.parseLights("""[{"entity_id":"switch.x","state":"on"},{"entity_id":"light.plafond","state":"off","attributes":{"friendly_name":"Plafond"}},{"entity_id":"light.bureau_lamp","state":"on","attributes":{}}]""")
         assertEquals(listOf("bureau lamp", "Plafond"), lights.map { it.name })
         assertTrue(lights.first().on)
