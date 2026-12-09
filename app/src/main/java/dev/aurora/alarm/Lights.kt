@@ -4,6 +4,7 @@ import dev.aurora.core.Json
 import dev.aurora.core.path
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.roundToInt
 
 /** Talks to your own Home Assistant over its REST API: list lights and fade them on. */
 object Lights {
@@ -16,6 +17,19 @@ object Lights {
         if (!s.startsWith("http://") && !s.startsWith("https://")) s = "https://$s"
         return s.removeSuffix("/api").trimEnd('/')
     }
+
+    /**
+     * Brightness at fraction [f] (0..1) of the wake-up period: from 1% to [target]%, slowly at first
+     * like a real sunrise. Done step by step by Aurora, because many lamps ignore long transitions.
+     */
+    fun rampPct(target: Int, f: Float): Int {
+        val t = target.coerceIn(1, 100)
+        val x = f.coerceIn(0f, 1f)
+        return (1 + (t - 1) * x * x).roundToInt().coerceIn(1, t)
+    }
+
+    /** Seconds between steps: about 40 steps over the period, between 10 and 30 seconds apart. */
+    fun stepSec(totalSec: Int) = (totalSec / 40).coerceIn(10, 30)
 
     /** Body for light.turn_on: fade to [pct]% over [transitionSec] seconds. */
     fun turnOnBody(entities: List<String>, pct: Int, transitionSec: Int): String = Json.write(

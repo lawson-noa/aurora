@@ -167,9 +167,8 @@ class MainActivity : Activity() {
         }
 
         if (store.awakePending >= 0) ui.card(c) {
-            row("Ben je echt wakker?", "Aurora vraagt het je zo dadelijk. Tik hier als je al op bent.", ui.bubble("check_circle", Pal.GOOD)) {
-                ActionReceiver.confirmAwake(this@MainActivity); showTab(0)
-            }
+            // Deliberately no button: confirming before you're asked would defeat the check.
+            info("Wakker-check volgt. Aurora vraagt het je zo dadelijk met een melding; reageer je niet, dan gaat je wekker opnieuw af.", "verified", Pal.ACCENT)
         }
 
         if (!Setup.allOk(this)) ui.card(c) {

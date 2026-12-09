@@ -118,7 +118,10 @@ class AlarmActivity : Activity() {
             }
             row("Geluid", when (a.sound) { "" -> "Standaard wekkergeluid"; "silent" -> "Stil (enkel licht en trillen)"; else -> a.soundName.ifBlank { "Eigen geluid" } },
                 ui.bubble("music_note", Pal.ACCENT)) { pickSound() }
-            row("Volume langzaam opbouwen", if (a.rampSec == 0) "Uit: meteen vol" else "Van zacht naar vol in ${Dialogs.seconds(a.rampSec)}", ui.bubble("volume_up", Pal.ACCENT)) {
+            row("Volume", if (a.volumePct == 0) "Zoals je telefoon nu staat" else "${a.volumePct}% (zet je wekkervolume hier tijdelijk op)", ui.bubble("volume_up", Pal.ACCENT)) {
+                Dialogs.choose(this@AlarmActivity, "Volume", listOf("Zoals je telefoon" to 0) + listOf(50, 60, 70, 80, 85, 90, 100).map { "$it%" to it }, a.volumePct) { set(a.copy(volumePct = it)) }
+            }
+            row("Volume langzaam opbouwen", if (a.rampSec == 0) "Uit: meteen vol" else "Van zacht naar vol in ${Dialogs.seconds(a.rampSec)}", ui.bubble("tune", Pal.ACCENT)) {
                 Dialogs.choose(this@AlarmActivity, "Volume opbouwen", listOf("Uit" to 0, "30 s" to 30, "1 min" to 60, "2 min" to 120, "3 min" to 180, "5 min" to 300), a.rampSec) { set(a.copy(rampSec = it)) }
             }
             switch("Trillen", null, { a.vibrate }) { a = a.copy(vibrate = it) }
@@ -151,9 +154,9 @@ class AlarmActivity : Activity() {
                     row("Welke lampen", if (a.lightsEntities.isEmpty()) "Kies lampen" else a.lightsEntities.joinToString { names[it] ?: it.removePrefix("light.") },
                         ui.bubble("lightbulb", if (a.lightsEntities.isEmpty()) Pal.WARN else Pal.ACCENT)) { pickLights() }
                     row("Helderheid", "${a.lightsPct}%", ui.bubble("light_mode", Pal.ACCENT)) {
-                        Dialogs.choose(this@AlarmActivity, "Helderheid", listOf(10, 20, 30, 40, 50, 60, 70, 80, 90, 100).map { "$it%" to it }, a.lightsPct) { set(a.copy(lightsPct = it)) }
+                        Dialogs.choose(this@AlarmActivity, "Helderheid", listOf(5, 10, 15, 20, 30, 40, 50, 60, 70, 80, 100).map { "$it%" to it }, a.lightsPct) { set(a.copy(lightsPct = it)) }
                     }
-                    row("Begint", "${Dialogs.minutes(a.lightsMin)} voor de wekker, zacht opgebouwd", ui.bubble("schedule", Pal.ACCENT)) {
+                    row("Begint", "${Dialogs.minutes(a.lightsMin)} voor de wekker, van 1% naar ${a.lightsPct}%", ui.bubble("schedule", Pal.ACCENT)) {
                         Dialogs.choose(this@AlarmActivity, "Lampen beginnen", listOf(1, 5, 10, 15, 20, 30, 45, 60).map { Dialogs.minutes(it) + " vooraf" to it }, a.lightsMin) { set(a.copy(lightsMin = it)) }
                     }
                     buttons("Nu testen (10 s)" to { testLights() })

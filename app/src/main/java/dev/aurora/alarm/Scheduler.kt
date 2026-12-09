@@ -118,11 +118,7 @@ class AlarmReceiver : BroadcastReceiver() {
             Scheduler.LIGHTS -> {
                 val a = store.alarm(id) ?: return
                 if (!store.haConfigured || a.lightsEntities.isEmpty()) return
-                val pending = goAsync()
-                Thread {
-                    try { Lights.turnOn(store.haUrl, store.haToken, a.lightsEntities, a.lightsPct, a.lightsMin * 60) }
-                    finally { pending.finish() }
-                }.start()
+                LightService.start(ctx, id)
             }
             Scheduler.CHECK -> {
                 val a = store.alarm(id) ?: return
@@ -185,6 +181,7 @@ object Notes {
     const val CH_RING = "ring"
     const val CH_AWAKE = "awake"
     const val CH_TIMERS = "timers"
+    const val CH_LIGHTS = "lights"
     const val ID_RING = 1
     const val ID_AWAKE = 2
     private const val ID_TIMER_BASE = 100
@@ -206,6 +203,8 @@ object Notes {
                 setBypassDnd(true)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             })
+        if (nm.getNotificationChannel(CH_LIGHTS) == null) nm.createNotificationChannel(
+            NotificationChannel(CH_LIGHTS, "Lampen", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         if (nm.getNotificationChannel(CH_TIMERS) == null) nm.createNotificationChannel(
             NotificationChannel(CH_TIMERS, "Lopende timers", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
     }

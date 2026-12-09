@@ -69,7 +69,7 @@ class ModelTest {
 
     @Test fun alarmJsonRoundTrip() {
         val a = Alarm(3, 6, 15, 0x1F, true, "School \"vroeg\"", "content://x/1", "Beep", false, 120, 5, 3, 20, true, true, 15, 70,
-            listOf("light.bureau", "light.plafond"), true, 3, 90, 0)
+            listOf("light.bureau", "light.plafond"), true, 3, 90, 0, 70)
         assertEquals(listOf(a), Alarm.listFromJson(Alarm.listToJson(listOf(a))))
         assertEquals(emptyList<Alarm>(), Alarm.listFromJson("not json"))
     }
@@ -95,6 +95,15 @@ class ModelTest {
         assertEquals("Tokio", res.first().name)
         assertTrue(Place.search("kinshasa", ZoneId.getAvailableZoneIds()).any { it.zone == "Africa/Kinshasa" })
         Place.CITIES.forEach { assertTrue(it.name, it.zoneId() != null) }
+    }
+
+    @Test fun lightsRiseSlowlyFromOnePercent() {
+        assertEquals(1, Lights.rampPct(40, 0f))
+        assertEquals(40, Lights.rampPct(40, 1f))
+        assertEquals(11, Lights.rampPct(40, 0.5f))   // dim for a long time, like a real sunrise
+        assertTrue((0..20).map { Lights.rampPct(80, it / 20f) }.zipWithNext().all { (a, b) -> b >= a })
+        assertEquals(22, Lights.stepSec(15 * 60)); assertEquals(10, Lights.stepSec(60)); assertEquals(30, Lights.stepSec(60 * 60))
+        assertEquals(85, Alarm.fromMap(mapOf("id" to 1L))!!.volumePct)   // older saved alarms get the new default
     }
 
     @Test fun homeAssistant() {

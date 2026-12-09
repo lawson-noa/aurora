@@ -178,7 +178,7 @@ class RingService : Service() {
         Ringing.mode = Ringing.Mode.RING
         foreground(if (again) "Je was nog niet wakker" else a.label.ifBlank { "Wekker" }, a.timeText, sunrise = false)
         hold(store.autoSnoozeMin * 60_000L + 60_000L)
-        playSound(a.sound, if (again) 5 else a.rampSec)
+        playSound(a.sound, if (again) 5 else a.rampSec, a.volumePct)
         if (a.vibrate) vibrate()
         if (a.torch) { if (!hadSunrise || !torchOn) rampTorch(maxOf(a.rampSec, 5) * 1000L) }
         main.removeCallbacks(autoSnooze)
@@ -238,7 +238,7 @@ class RingService : Service() {
         Ringing.ringFrom = System.currentTimeMillis()
         foreground("Timer klaar", t.label.ifBlank { TimerItem.format(t.totalMs) }, sunrise = false)
         hold(5 * 60_000L)
-        playSound("", 3)
+        playSound("", 3, 0)
         vibrate()
         main.removeCallbacks(timerTimeout)
         main.postDelayed(timerTimeout, 3 * 60_000L)
@@ -320,15 +320,39 @@ class RingService : Service() {
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
     }
 
-    private fun playSound(sound: String, rampSec: Int) {
+    private fun inCall(): Boolean {
+        val m = getSystemService(AudioManager::class.java).mode
+        return m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_IN_COMMUNICATION || m == AudioManager.MODE_CALL_SCREENING
+    }
+
+    private var tone: android.media.ToneGenerator? = null
+    private var pending: Triple<String, Int, Int>? = null
+
+    /**
+     * Sound at the alarm's own volume, rising from soft to full over [rampSec].
+     * During a phone call a soft beep plays in your ear instead; the full alarm starts when the call ends.
+     */
+    private fun playSound(sound: String, rampSec: Int, volumePct: Int) {
+        if (inCall()) {
+            pending = Triple(sound, rampSec, volumePct)
+            main.post(callBeep)
+            return
+        }
+        pending = null
         val uri = soundUri(sound) ?: return
         val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
         val am = getSystemService(AudioManager::class.java)
-        // A muted alarm volume is the classic way to oversleep: never ring at zero.
-        val vol = am.getStreamVolume(AudioManager.STREAM_ALARM)
-        if (vol == 0) {
-            restoreAlarmVolume = 0
-            am.setStreamVolume(AudioManager.STREAM_ALARM, (am.getStreamMaxVolume(AudioManager.STREAM_ALARM) * 0.6).toInt().coerceAtLeast(1), 0)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+        val current = am.getStreamVolume(AudioManager.STREAM_ALARM)
+        // The alarm's own volume; a muted alarm volume is the classic way to oversleep, so never ring at zero.
+        val wanted = when {
+            volumePct > 0 -> (max * volumePct / 100f).toInt().coerceIn(1, max)
+            current == 0 -> (max * 0.7f).toInt().coerceAtLeast(1)
+            else -> current
+        }
+        if (wanted != current) {
+            if (restoreAlarmVolume < 0) restoreAlarmVolume = current
+            try { am.setStreamVolume(AudioManager.STREAM_ALARM, wanted, 0) } catch (e: Exception) { }
         }
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attrs).build().also { am.requestAudioFocus(it) }
         fun tryPlay(u: Uri): MediaPlayer? = try {
@@ -341,22 +365,39 @@ class RingService : Service() {
         } catch (e: Exception) { null }
         val mp = tryPlay(uri) ?: soundUri("")?.let { tryPlay(it) } ?: return
         player = mp
-        val steps = (rampSec * 4).coerceAtLeast(1)
-        var step = 0
-        val start = if (rampSec <= 0) 1f else 0.04f
-        mp.setVolume(start, start)
+        // Starts clearly audible (25%) and reaches full volume after rampSec.
+        val from = 0.25f
+        val begin = System.currentTimeMillis()
+        val v0 = if (rampSec <= 0) 1f else from
+        mp.setVolume(v0, v0)
         mp.start()
         if (rampSec > 0) main.post(object : Runnable {
             override fun run() {
                 val p = player ?: return
-                step++
-                // Perceived loudness is logarithmic: rise slowly at first.
-                val f = (step.toFloat() / steps).coerceAtMost(1f)
-                val v = (start + (1f - start) * f * f).coerceAtMost(1f)
+                val f = ((System.currentTimeMillis() - begin) / (rampSec * 1000f)).coerceIn(0f, 1f)
+                val v = from + (1f - from) * f
                 try { p.setVolume(v, v) } catch (e: Exception) { return }
                 if (f < 1f) main.postDelayed(this, 250)
             }
         })
+    }
+
+    /** In a call: beep softly every few seconds, and switch to the real alarm when the call is over. */
+    private val callBeep = object : Runnable {
+        override fun run() {
+            val p = pending ?: return
+            if (Ringing.mode == Ringing.Mode.NONE) return
+            if (!inCall()) {
+                tone?.release(); tone = null
+                playSound(p.first, p.second, p.third)
+                return
+            }
+            try {
+                if (tone == null) tone = android.media.ToneGenerator(AudioManager.STREAM_VOICE_CALL, 80)
+                tone?.startTone(android.media.ToneGenerator.TONE_SUP_CALL_WAITING, 600)
+            } catch (e: Exception) { }
+            main.postDelayed(this, 4000)
+        }
     }
 
     private fun vibrate() {
@@ -417,6 +458,9 @@ class RingService : Service() {
 
     private fun stopOutputs(keepTorch: Boolean) {
         main.removeCallbacksAndMessages(null)
+        pending = null
+        try { tone?.release() } catch (e: Exception) { }
+        tone = null
         try { player?.stop() } catch (e: Exception) { }
         try { player?.release() } catch (e: Exception) { }
         player = null

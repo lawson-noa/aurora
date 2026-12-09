@@ -41,7 +41,7 @@ data class Alarm(
     /** Home Assistant lights. */
     val lights: Boolean = false,
     val lightsMin: Int = 15,
-    val lightsPct: Int = 60,
+    val lightsPct: Int = 40,
     val lightsEntities: List<String> = emptyList(),
     /** "Are you really awake?" check after dismissing. */
     val awake: Boolean = true,
@@ -49,6 +49,8 @@ data class Alarm(
     val awakeTimeoutSec: Int = 60,
     /** Skip the occurrence at or before this moment (epoch ms). 0 = nothing skipped. */
     val skipUntil: Long = 0,
+    /** Alarm volume while ringing, as % of the phone's maximum. 0 = leave the phone's alarm volume. */
+    val volumePct: Int = 85,
 ) {
     val repeating get() = days != 0
     val timeText get() = "%02d:%02d".format(hour, minute)
@@ -58,7 +60,7 @@ data class Alarm(
         "sound" to sound, "soundName" to soundName, "vibrate" to vibrate, "rampSec" to rampSec,
         "snoozeMin" to snoozeMin, "maxSnoozes" to maxSnoozes, "sunriseMin" to sunriseMin, "torch" to torch,
         "lights" to lights, "lightsMin" to lightsMin, "lightsPct" to lightsPct, "lightsEntities" to lightsEntities,
-        "awake" to awake, "awakeAfterMin" to awakeAfterMin, "awakeTimeoutSec" to awakeTimeoutSec, "skipUntil" to skipUntil,
+        "awake" to awake, "awakeAfterMin" to awakeAfterMin, "awakeTimeoutSec" to awakeTimeoutSec, "skipUntil" to skipUntil, "volumePct" to volumePct,
     )
 
     companion object {
@@ -93,6 +95,7 @@ data class Alarm(
                 awakeAfterMin = m.path("awakeAfterMin").int(d.awakeAfterMin).coerceAtLeast(1),
                 awakeTimeoutSec = m.path("awakeTimeoutSec").int(d.awakeTimeoutSec).coerceAtLeast(10),
                 skipUntil = m.path("skipUntil").long(0),
+                volumePct = m.path("volumePct").int(d.volumePct).coerceIn(0, 100),
             )
         }
 
