@@ -24,6 +24,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import dev.aurora.alarm.ActionReceiver
 import dev.aurora.alarm.Alarm
+import dev.aurora.alarm.Challenge
 import dev.aurora.alarm.Lights
 import dev.aurora.alarm.Place
 import dev.aurora.alarm.Schedule
@@ -161,9 +162,26 @@ class MainActivity : Activity() {
                 val (a, t) = next
                 heroTop.text = "VOLGENDE WEKKER · " + Schedule.dayWord(t, now).uppercase()
                 heroTime.text = a.timeText
+                val sleepMin = ((t.toInstant().toEpochMilli() - System.currentTimeMillis()) / 60_000).toInt()
+                val cycles = sleepMin / 90
                 heroSub.text = Schedule.until(System.currentTimeMillis(), t.toInstant().toEpochMilli()).replaceFirstChar { it.uppercase() } +
-                    (if (a.label.isNotBlank()) " · ${a.label}" else "")
+                    (if (a.label.isNotBlank()) " · ${a.label}" else "") +
+                    (if (sleepMin in 60..(14 * 60)) "\nNu slapen: ${Dialogs.minutes(sleepMin)}, $cycles slaapcycli" +
+                        (if (store.sleepGoalMin > 0) " · bedtijd " + t.minusMinutes(store.sleepGoalMin.toLong()).toLocalTime().toString().take(5) else "") else "")
             }
+        }
+        hero.setOnClickListener {
+            val next = Schedule.nextOf(store.alarms, ZonedDateTime.now()) ?: return@setOnClickListener
+            alarmMenu(next.first)
+        }
+
+        // Upcoming holiday that quiets alarms
+        val today = java.time.LocalDate.now()
+        val (hDate, hName) = dev.aurora.alarm.Holidays.next(today)
+        if (java.time.temporal.ChronoUnit.DAYS.between(today, hDate) <= 7 && store.alarms.any { it.enabled && it.repeating }) ui.card(c) {
+            val skipping = store.alarms.any { it.enabled && it.repeating && it.skipHolidays }
+            info("${hName} op ${Schedule.dayWord(hDate.atStartOfDay(ZonedDateTime.now().zone), ZonedDateTime.now())} (${hDate.dayOfMonth}/${hDate.monthValue}). " +
+                if (skipping) "Wekkers met 'Feestdagen overslaan' blijven dan stil." else "Zet 'Feestdagen overslaan' aan in een wekker om dan uit te slapen.", "celebration", Pal.ACCENT)
         }
 
         if (store.awakePending >= 0) ui.card(c) {
@@ -180,6 +198,7 @@ class MainActivity : Activity() {
             ui.card(c) { info("Nog geen wekkers. Tik op + om je eerste wekker te maken, met zonsopgang, lampen en wakker-check.", "alarm_add", Pal.ACCENT) }
         }
         for (a in alarms) alarmCard(c, a)
+        wakeStats(c)
     }
 
     private fun alarmCard(c: LinearLayout, a: Alarm) {
@@ -187,22 +206,20 @@ class MainActivity : Activity() {
             setPadding(ui.dp(20), ui.dp(16), ui.dp(14), ui.dp(16))
             background = ui.ripple(ui.rounded(Pal.CARD, 22), 22)
             setOnClickListener { startActivity(Intent(this@MainActivity, AlarmActivity::class.java).putExtra(AlarmActivity.EXTRA_ID, a.id)) }
-            setOnLongClickListener {
-                Dialogs.confirm(this@MainActivity, "Wekker verwijderen?", "${a.timeText} ${a.label}".trim(), "Verwijderen") {
-                    store.delete(a.id); Scheduler.cancelAll(this@MainActivity, a.id); showTab(0, keepScroll = true)
-                }; true
-            }
+            setOnLongClickListener { alarmMenu(a); true }
         }
         val texts = ui.vertical()
         texts.addView(ui.text(a.timeText, 40f, if (a.enabled) Pal.TEXT else Pal.SUB).apply {
             typeface = android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL)
         })
-        val line = listOfNotNull(a.label.takeIf { it.isNotBlank() }, Schedule.daysText(a.days)).joinToString(" · ")
+        val skipped = a.enabled && a.skipUntil > System.currentTimeMillis()
+        val line = listOfNotNull(a.label.takeIf { it.isNotBlank() }, Schedule.daysText(a.days),
+            if (skipped) "volgende overgeslagen" else null).joinToString(" · ")
         texts.addView(ui.text(line, 13.5f, Pal.SUB))
         val feats = ui.horizontal().apply { setPadding(0, ui.dp(8), 0, 0) }
         fun feat(icon: String, on: Boolean) { if (on) feats.addView(ui.icon(icon, if (a.enabled) Pal.ACCENT else Pal.SUB, 16), LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)).apply { marginEnd = ui.dp(10) }) }
         feat("wb_twilight", a.sunriseMin > 0); feat("flashlight_on", a.torch); feat("lightbulb", a.lights && a.lightsEntities.isNotEmpty())
-        feat("verified", a.awake); feat("vibration", a.vibrate)
+        feat("verified", a.awake); feat("vibration", a.vibrate); feat("calculate", a.challenge != "none"); feat("celebration", a.skipHolidays)
         if (feats.childCount > 0) texts.addView(feats)
         box.addView(texts, ui.lp(0, weight = 1f))
         val sw = Switch(this).apply {
@@ -220,6 +237,53 @@ class MainActivity : Activity() {
         }
         box.addView(sw)
         c.addView(box, ui.lp().apply { bottomMargin = ui.dp(10) })
+    }
+
+    /** Long-press menu: skip once, take a nap, duplicate, delete. */
+    private fun alarmMenu(a: Alarm) {
+        val opts = mutableListOf<Pair<String, Int>>()
+        if (a.enabled && a.repeating) opts += (if (a.skipUntil > System.currentTimeMillis()) "Overslaan ongedaan maken" else "Volgende keer overslaan") to 0
+        if (a.enabled && !a.repeating) opts += "Uitzetten" to 0
+        opts += "Dupliceren" to 1
+        opts += "Testen" to 2
+        opts += "Verwijderen" to 3
+        Dialogs.choose(this, "${a.timeText} ${a.label}".trim(), opts, -1) { which ->
+            when (which) {
+                0 -> {
+                    if (a.skipUntil > System.currentTimeMillis()) { val n = a.copy(skipUntil = 0); store.save(n); Scheduler.schedule(this, n) }
+                    else dev.aurora.alarm.ActionReceiver.skipNext(this, a.id)
+                    showTab(0, keepScroll = true)
+                }
+                1 -> { val n = a.copy(id = store.newAlarmId(), enabled = false, skipUntil = 0); store.save(n); showTab(0, keepScroll = true) }
+                2 -> dev.aurora.alarm.RingService.preview(this, a.copy(sunriseMin = 0))
+                3 -> Dialogs.confirm(this, "Wekker verwijderen?", "${a.timeText} ${a.label}".trim(), "Verwijderen") {
+                    store.delete(a.id); Scheduler.cancelAll(this, a.id); showTab(0, keepScroll = true)
+                }
+            }
+        }
+    }
+
+    /** How you've been getting up: last two weeks of dismissals. */
+    private fun wakeStats(c: LinearLayout) {
+        val h = store.history.mapNotNull { l -> l.split('|').takeIf { it.size == 3 }?.let { Triple(it[0].toLongOrNull() ?: return@mapNotNull null, it[1].toLongOrNull() ?: return@mapNotNull null, it[2].toIntOrNull() ?: 0) } }
+            .filter { it.second > System.currentTimeMillis() - 14 * 86_400_000L }
+        if (h.isEmpty()) return
+        val avgUp = h.map { (it.second - it.first) / 60_000.0 }.average()
+        val avgSnooze = h.map { it.third }.average()
+        val noSnooze = h.count { it.third == 0 }
+        ui.section(c, "Opstaan", "Je laatste ${h.size} keer wakker worden (14 dagen)")
+        ui.card(c) {
+            row("Gemiddeld uit bed na", "%.0f min na de eerste keer rinkelen".format(avgUp), ui.bubble("timer", Pal.ACCENT))
+            row("Snoozes", "%.1f per keer · %d van de %d keer zonder snooze".format(avgSnooze, noSnooze, h.size), ui.bubble("snooze", if (avgSnooze < 1) Pal.GOOD else Pal.WARN))
+            val graph = ui.horizontal().apply { gravity = Gravity.BOTTOM; setPadding(ui.dp(18), ui.dp(6), ui.dp(18), ui.dp(14)) }
+            val maxUp = h.maxOf { it.second - it.first }.coerceAtLeast(60_000)
+            h.takeLast(14).forEach { e ->
+                val f = ((e.second - e.first).toFloat() / maxUp).coerceIn(0.06f, 1f)
+                graph.addView(View(this@MainActivity).apply { background = ui.rounded(if (e.third == 0) Pal.GOOD else Pal.ACCENT, 4) },
+                    LinearLayout.LayoutParams(0, (ui.dp(60) * f).toInt(), 1f).apply { marginEnd = ui.dp(4) })
+            }
+            custom(graph)
+        }
     }
 
     // ---------------------------------------------------------------- timers
@@ -413,6 +477,23 @@ class MainActivity : Activity() {
             }
             row("Tijd om te antwoorden", Dialogs.seconds(store.defAwakeTimeoutSec), ui.bubble("schedule", Pal.ACCENT)) {
                 Dialogs.choose(this@MainActivity, "Tijd om te antwoorden", listOf(20, 30, 60, 90, 120, 180).map { Dialogs.seconds(it) to it }, store.defAwakeTimeoutSec) { store.defAwakeTimeoutSec = it; showTab(3, true) }
+            }
+        }
+
+        ui.section(c, "Slapen", "Een seintje als het bedtijd is, en je volgende wekker vooraf uitzetten als je al wakker bent.")
+        ui.card(c) {
+            row("Slaapdoel en bedtijd-seintje", if (store.sleepGoalMin == 0) "Uit" else "${Dialogs.minutes(store.sleepGoalMin)} · seintje 15 min voor bedtijd", ui.bubble("bedtime", Pal.ACCENT)) {
+                Dialogs.choose(this@MainActivity, "Slaapdoel", listOf("Uit" to 0) + listOf(360, 390, 420, 450, 480, 510, 540).map { Dialogs.minutes(it) to it }, store.sleepGoalMin) {
+                    store.sleepGoalMin = it; Scheduler.scheduleAll(this@MainActivity); showTab(3, true)
+                }
+            }
+            row("'Al wakker?'-melding", if (store.earlyNoticeMin == 0) "Uit" else "${Dialogs.minutes(store.earlyNoticeMin)} voor je wekker, met 'Nu uitzetten'", ui.bubble("notifications", Pal.ACCENT)) {
+                Dialogs.choose(this@MainActivity, "Melding vooraf", listOf("Uit" to 0, "15 min" to 15, "30 min" to 30, "1 u" to 60, "2 u" to 120), store.earlyNoticeMin) {
+                    store.earlyNoticeMin = it; Scheduler.scheduleAll(this@MainActivity); showTab(3, true)
+                }
+            }
+            row("Standaard uitzet-opdracht", Challenge.label(store.defChallenge), ui.bubble("calculate", Pal.ACCENT)) {
+                Dialogs.choose(this@MainActivity, "Uitzet-opdracht", Challenge.KINDS.map { Challenge.label(it) to it }, store.defChallenge) { store.defChallenge = it; showTab(3, true) }
             }
         }
 

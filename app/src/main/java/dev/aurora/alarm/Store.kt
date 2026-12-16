@@ -30,6 +30,7 @@ class Store private constructor(ctx: Context) {
     fun newAlarm(): Alarm = Alarm(
         id = newAlarmId(), rampSec = defRampSec, snoozeMin = defSnoozeMin, vibrate = defVibrate,
         awake = defAwake, awakeAfterMin = defAwakeAfterMin, awakeTimeoutSec = defAwakeTimeoutSec,
+        challenge = defChallenge,
     )
 
     // ---------- per-alarm runtime state ----------
@@ -77,6 +78,19 @@ class Store private constructor(ctx: Context) {
     /** Minutes of ringing before Aurora snoozes by itself. */
     var autoSnoozeMin: Int get() = sp.getInt("auto_snooze", 10); set(v) = sp.edit().putInt("auto_snooze", v).apply()
     /** Hold the dismiss button instead of tapping it, so you can't turn it off half asleep. */
+    /** Minutes before an alarm that "Al wakker? Nu uitzetten" appears. 0 = never. */
+    var earlyNoticeMin: Int get() = sp.getInt("early_notice", 60); set(v) = sp.edit().putInt("early_notice", v).apply()
+    /** Sleep goal in minutes for the bedtime reminder. 0 = off. */
+    var sleepGoalMin: Int get() = sp.getInt("sleep_goal", 0); set(v) = sp.edit().putInt("sleep_goal", v).apply()
+    /** Default wake-up challenge for new alarms. */
+    var defChallenge: String get() = sp.getString("def_challenge", "none") ?: "none"; set(v) = sp.edit().putString("def_challenge", v).apply()
+    /** Wake-up history: epoch ms of each dismiss, "ring|dismiss|snoozes" lines, newest last. */
+    var history: List<String>
+        get() = (sp.getString("history", "") ?: "").split('\n').filter { it.isNotBlank() }
+        set(v) = sp.edit().putString("history", v.takeLast(60).joinToString("\n")).apply()
+    var firstRing: Long get() = sp.getLong("first_ring", 0); set(v) = sp.edit().putLong("first_ring", v).apply()
+    fun logWake(ring: Long, dismiss: Long, snoozes: Int) { history = history + "$ring|$dismiss|$snoozes" }
+
     var holdToDismiss: Boolean get() = sp.getBoolean("hold_dismiss", true); set(v) = sp.edit().putBoolean("hold_dismiss", v).apply()
 
     /** Ring the full alarm during a phone call (like Sleep as Android) instead of a soft beep. */

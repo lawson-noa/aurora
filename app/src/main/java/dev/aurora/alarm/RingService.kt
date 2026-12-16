@@ -72,6 +72,8 @@ class RingService : Service() {
         const val ACTION_TIMER_ADD = "dev.aurora.ring.TIMER_ADD"
         /** Preview from the editor: rings this (unsaved) alarm for real. */
         const val ACTION_PREVIEW = "dev.aurora.ring.PREVIEW"
+        /** While you solve the wake-up challenge the sound goes soft for a while. */
+        const val ACTION_QUIET = "dev.aurora.ring.QUIET"
 
         fun start(ctx: Context, mode: String, id: Int) {
             val i = Intent(ctx, RingService::class.java).setAction(ACTION_START).putExtra("mode", mode).putExtra(Scheduler.EXTRA_ID, id)
@@ -129,6 +131,7 @@ class RingService : Service() {
                 if (a != null) { preview = true; ring(a, again = false) } else stopIfIdle()
             }
             ACTION_DISMISS -> dismiss()
+            ACTION_QUIET -> quiet()
             ACTION_SNOOZE -> snooze()
             ACTION_END_SUNRISE -> endSunrise(skip = false)
             ACTION_SKIP -> endSunrise(skip = true)
@@ -197,6 +200,8 @@ class RingService : Service() {
         if (Ringing.mode != Ringing.Mode.RING || a == null) { stopIfIdle(); return }
         if (!preview) {
             Scheduler.cancelSnooze(this, a.id)
+            val now = System.currentTimeMillis()
+            store.logWake(store.firstRing.takeIf { it in (now - 6 * 3600_000L)..now } ?: Ringing.ringFrom, now, store.snoozes(a.id))
             store.setSnoozes(a.id, 0)
             if (a.awake) {
                 store.awakePending = a.id
@@ -204,6 +209,17 @@ class RingService : Service() {
             }
         }
         finish()
+    }
+
+    private var quietUntil = 0L
+    private val unquiet = Runnable { try { player?.setVolume(1f, 1f) } catch (e: Exception) { } }
+
+    private fun quiet() {
+        if (Ringing.mode != Ringing.Mode.RING) return
+        quietUntil = System.currentTimeMillis() + 30_000
+        try { player?.setVolume(0.06f, 0.06f) } catch (e: Exception) { }
+        main.removeCallbacks(unquiet)
+        main.postDelayed(unquiet, 30_000)
     }
 
     private fun snooze(force: Boolean = false) {
@@ -382,7 +398,7 @@ class RingService : Service() {
             override fun run() {
                 val p = player ?: return
                 val f = ((System.currentTimeMillis() - begin) / (rampSec * 1000f)).coerceIn(0f, 1f)
-                val v = from + (1f - from) * f
+                val v = if (System.currentTimeMillis() < quietUntil) 0.06f else from + (1f - from) * f
                 try { p.setVolume(v, v) } catch (e: Exception) { return }
                 if (f < 1f) main.postDelayed(this, 250)
             }
@@ -479,6 +495,7 @@ class RingService : Service() {
     }
 
     private fun finish() {
+        quietUntil = 0; main.removeCallbacks(unquiet)
         stopOutputs(keepTorch = false)
         Ringing.mode = Ringing.Mode.NONE
         Ringing.alarm = null; Ringing.again = false; Ringing.timerIds = emptyList()

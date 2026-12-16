@@ -23,6 +23,8 @@ import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.aurora.alarm.Alarm
+import dev.aurora.alarm.Challenge
 import dev.aurora.alarm.RingService
 import dev.aurora.alarm.Ringing
 import dev.aurora.alarm.Store
@@ -183,8 +185,10 @@ class RingActivity : Activity() {
                         RingService.send(this, RingService.ACTION_SNOOZE)
                     }, ui.lp().apply { bottomMargin = ui.dp(14) })
                 }
-                val dismiss = if (store.holdToDismiss) HoldButton(this, ui, "Houd vast om uit te zetten") { RingService.send(this, RingService.ACTION_DISMISS) }
-                              else ghost("Uitzetten") { RingService.send(this, RingService.ACTION_DISMISS) }
+                val off: () -> Unit = { if (a != null && a.challenge != "none") startChallenge(a) else RingService.send(this, RingService.ACTION_DISMISS) }
+                val offLabel = if (a != null && a.challenge != "none") "Uitzetten · ${Challenge.label(a.challenge).lowercase()}" else "Uitzetten"
+                val dismiss = if (store.holdToDismiss && a?.challenge == "none") HoldButton(this, ui, "Houd vast om uit te zetten") { off() }
+                              else ghost(offLabel) { off() }
                 buttons.addView(dismiss, ui.lp(h = ui.dp(64)))
                 if (a?.awake == true) buttons.addView(ui.text("Over ${a.awakeAfterMin} min vraagt Aurora of je echt wakker bent.", 13f, 0xCCFFFFFF.toInt()).apply {
                     gravity = Gravity.CENTER; setShadowLayer(6f, 0f, 1f, 0x66000000)
@@ -198,6 +202,111 @@ class RingActivity : Activity() {
             }
             Ringing.Mode.NONE -> Unit
         }
+    }
+
+    // ---------------------------------------------------------------- wake-up challenges
+
+    private var shake: ShakeCounter? = null
+
+    override fun onDestroy() { shake?.stop(); super.onDestroy() }
+
+    private fun startChallenge(a: Alarm) {
+        RingService.send(this, RingService.ACTION_QUIET)
+        buttons.removeAllViews()
+        val rnd = java.util.Random()
+        val panel = ui.vertical().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(14))
+            background = ui.rounded(0xCC120A06.toInt(), 28)
+        }
+        val head = ui.text("", 15f, 0xCCFFFFFF.toInt(), bold = true).apply { gravity = Gravity.CENTER }
+        panel.addView(head, ui.lp())
+        val back = ui.text("Terug", 14f, 0xAAFFFFFF.toInt()).apply {
+            gravity = Gravity.CENTER; setPadding(0, ui.dp(12), 0, 0)
+            setOnClickListener { shake?.stop(); shake = null; shownMode = null; update() }
+        }
+        val done = { shake?.stop(); shake = null; RingService.send(this, RingService.ACTION_DISMISS) }
+        when (a.challenge) {
+            "math" -> {
+                var left = a.challengeCount
+                var p = Challenge.math(a.challengeLevel, rnd)
+                val q = ui.text("", 40f, 0xFFFFFFFF.toInt(), bold = true).apply { gravity = Gravity.CENTER }
+                val ans = ui.text("", 32f, 0xFFFFD27A.toInt()).apply { gravity = Gravity.CENTER; minHeight = ui.dp(44) }
+                fun show() { head.text = "Nog $left som" + (if (left == 1) "" else "men"); q.text = p.text + " ="; ans.text = "" }
+                show()
+                panel.addView(q, ui.lp().apply { topMargin = ui.dp(8) })
+                panel.addView(ans, ui.lp())
+                val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "OK")
+                for (r in 0 until 4) {
+                    val row = ui.horizontal()
+                    for (k in keys.subList(r * 3, r * 3 + 3)) {
+                        row.addView(ui.text(k, 24f, if (k == "OK") 0xFF2A1606.toInt() else 0xFFFFFFFF.toInt(), bold = true).apply {
+                            gravity = Gravity.CENTER
+                            background = ui.ripple(ui.rounded(if (k == "OK") 0xF2FFD27A.toInt() else 0x33FFFFFF, 18), 18)
+                            setOnClickListener {
+                                when (k) {
+                                    "⌫" -> ans.text = ans.text.dropLast(1)
+                                    "OK" -> {
+                                        if (ans.text.toString().toIntOrNull() == p.answer) {
+                                            left--
+                                            if (left <= 0) done() else { RingService.send(this@RingActivity, RingService.ACTION_QUIET); p = Challenge.math(a.challengeLevel, rnd); show() }
+                                        } else {
+                                            ans.text = ""; panel.animate().translationX(ui.dpf(12f)).setDuration(60).withEndAction {
+                                                panel.animate().translationX(0f).setDuration(120).start() }.start()
+                                            p = Challenge.math(a.challengeLevel, rnd); show()
+                                        }
+                                    }
+                                    else -> if (ans.text.length < 6) ans.append(k)
+                                }
+                            }
+                        }, ui.lp(0, ui.dp(58), 1f).apply { setMargins(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4)) })
+                    }
+                    panel.addView(row, ui.lp())
+                }
+            }
+            "shake" -> {
+                val need = Challenge.shakes(a.challengeLevel, a.challengeCount)
+                val big = ui.text("0 / $need", 44f, 0xFFFFFFFF.toInt(), bold = true).apply { gravity = Gravity.CENTER }
+                head.text = "Schud je telefoon stevig"
+                panel.addView(big, ui.lp().apply { topMargin = ui.dp(10); bottomMargin = ui.dp(10) })
+                shake = ShakeCounter(this, a.challengeLevel) { n ->
+                    big.text = "$n / $need"
+                    if (n % 8 == 0) RingService.send(this, RingService.ACTION_QUIET)
+                    if (n >= need) done()
+                }.also { if (!it.start()) { big.text = "Geen bewegingssensor"; panel.postDelayed({ done() }, 1500) } }
+            }
+            "type" -> {
+                val phrase = Challenge.phrase(rnd)
+                head.text = "Typ deze zin over"
+                panel.addView(ui.text("“$phrase”", 20f, 0xFFFFFFFF.toInt(), bold = true).apply { gravity = Gravity.CENTER }, ui.lp().apply { topMargin = ui.dp(8) })
+                val edit = android.widget.EditText(this).apply {
+                    setTextColor(0xFFFFFFFF.toInt()); setHintTextColor(0x88FFFFFF.toInt()); hint = "Typ hier"
+                    background = ui.rounded(0x33FFFFFF, 14); setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(x: CharSequence?, a1: Int, b: Int, c: Int) {}
+                        override fun onTextChanged(x: CharSequence?, a1: Int, b: Int, c: Int) {}
+                        override fun afterTextChanged(e: android.text.Editable?) {
+                            if (Challenge.matches(e.toString(), phrase)) done() else if ((e?.length ?: 0) % 10 == 0) RingService.send(this@RingActivity, RingService.ACTION_QUIET)
+                        }
+                    })
+                }
+                panel.addView(edit, ui.lp().apply { topMargin = ui.dp(12) })
+                edit.requestFocus()
+            }
+            "tap" -> {
+                val need = Challenge.taps(a.challengeLevel, a.challengeCount)
+                head.text = "Tik de bewegende bol: 0 / $need"
+                val view = TapTargetView(this, a.challengeLevel) { n ->
+                    head.text = "Tik de bewegende bol: $n / $need"
+                    if (n % 5 == 0) RingService.send(this, RingService.ACTION_QUIET)
+                    if (n >= need) done()
+                }
+                panel.addView(view, ui.lp(h = ui.dp(320)).apply { topMargin = ui.dp(10) })
+            }
+        }
+        panel.addView(back, ui.lp())
+        buttons.addView(panel, ui.lp())
     }
 
     private fun row(a: View, b: View) {
@@ -306,6 +415,81 @@ class HoldButton(ctx: Context, private val ui: Ui, private val label: String, pr
             MotionEvent.ACTION_DOWN -> { holding = true; anim.start() }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (f < 1f) { holding = false; anim.cancel(); ValueAnimator.ofFloat(f, 0f).apply { duration = 200; addUpdateListener { f = it.animatedValue as Float; invalidate() } }.start() }
+            }
+        }
+        return true
+    }
+}
+
+/** Counts firm shakes with the accelerometer. */
+class ShakeCounter(ctx: Context, level: Int, private val onCount: (Int) -> Unit) : android.hardware.SensorEventListener {
+    private val sm = ctx.getSystemService(android.hardware.SensorManager::class.java)
+    private val threshold = when (level) { 1 -> 13f; 2 -> 16f; else -> 19f }
+    private var n = 0
+    private var last = 0L
+
+    fun start(): Boolean {
+        val s = sm?.getDefaultSensor(android.hardware.Sensor.TYPE_LINEAR_ACCELERATION)
+            ?: sm?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: return false
+        return sm.registerListener(this, s, android.hardware.SensorManager.SENSOR_DELAY_GAME)
+    }
+    fun stop() { sm?.unregisterListener(this) }
+
+    override fun onSensorChanged(e: android.hardware.SensorEvent) {
+        val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
+        var g = Math.sqrt((x * x + y * y + z * z).toDouble()).toFloat()
+        if (e.sensor.type == android.hardware.Sensor.TYPE_ACCELEROMETER) g = Math.abs(g - 9.81f) + 4f
+        val now = System.currentTimeMillis()
+        if (g > threshold && now - last > 220) { last = now; n++; onCount(n) }
+    }
+    override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+}
+
+/** A glowing ball that drifts around; tap it to score. Faster on harder levels. */
+@SuppressLint("ViewConstructor")
+class TapTargetView(ctx: Context, level: Int, private val onHit: (Int) -> Unit) : View(ctx) {
+    private val rnd = java.util.Random()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val speed = when (level) { 1 -> 3.5f; 2 -> 6f; else -> 9f } * resources.displayMetrics.density
+    private val r = when (level) { 1 -> 42f; 2 -> 34f; else -> 26f } * resources.displayMetrics.density
+    private var x = -1f; private var y = 0f; private var vx = speed; private var vy = speed * 0.7f
+    private var hits = 0
+    private var flash = 0f
+
+    private val loop = object : Runnable {
+        override fun run() {
+            if (width > 0) {
+                if (x < 0) { x = width / 2f; y = height / 2f }
+                x += vx; y += vy
+                if (x < r || x > width - r) { vx = -vx; x = x.coerceIn(r, width - r) }
+                if (y < r || y > height - r) { vy = -vy; y = y.coerceIn(r, height - r) }
+                if (rnd.nextInt(40) == 0) { val a = rnd.nextFloat() * 6.283f; vx = speed * kotlin.math.cos(a); vy = speed * kotlin.math.sin(a) }
+                flash = (flash - 0.08f).coerceAtLeast(0f)
+                invalidate()
+            }
+            postOnAnimation(this)
+        }
+    }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); postOnAnimation(loop) }
+    override fun onDetachedFromWindow() { removeCallbacks(loop); super.onDetachedFromWindow() }
+
+    override fun onDraw(c: Canvas) {
+        if (x < 0) return
+        paint.shader = RadialGradient(x, y, r * 2.4f, intArrayOf(0x88FFB45A.toInt(), 0x00FFB45A), null, Shader.TileMode.CLAMP)
+        c.drawCircle(x, y, r * 2.4f, paint)
+        paint.shader = RadialGradient(x, y - r * 0.3f, r * 1.2f, intArrayOf(0xFFFFFBF0.toInt(), if (flash > 0) 0xFF7CFFB0.toInt() else 0xFFFF8A3D.toInt()), null, Shader.TileMode.CLAMP)
+        c.drawCircle(x, y, r, paint)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            val dx = e.x - x; val dy = e.y - y
+            if (dx * dx + dy * dy < (r * 1.35f) * (r * 1.35f)) {
+                hits++; flash = 1f
+                x = r + rnd.nextFloat() * (width - 2 * r); y = r + rnd.nextFloat() * (height - 2 * r)
+                performHapticFeedback(HAPTIC_FEEDBACK_ENABLED)
+                onHit(hits)
             }
         }
         return true

@@ -13,6 +13,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
 import dev.aurora.alarm.Alarm
+import dev.aurora.alarm.Challenge
 import dev.aurora.alarm.LightService
 import dev.aurora.alarm.Lights
 import dev.aurora.alarm.RingService
@@ -126,11 +127,32 @@ class AlarmActivity : Activity() {
                 Dialogs.choose(this@AlarmActivity, "Volume opbouwen", listOf("Uit" to 0, "30 s" to 30, "1 min" to 60, "2 min" to 120, "3 min" to 180, "5 min" to 300), a.rampSec) { set(a.copy(rampSec = it)) }
             }
             switch("Trillen", null, { a.vibrate }) { a = a.copy(vibrate = it) }
+            if (a.repeating) switch("Feestdagen overslaan", "Stil op Belgische feestdagen (Paasmaandag, 1 mei, 21 juli…)", { a.skipHolidays }) { set(a.copy(skipHolidays = it)) }
+            switch("'Al wakker?'-melding", "Vooraf een melding met 'Nu uitzetten'", { a.earlyNotice }) { a = a.copy(earlyNotice = it) }
             row("Snooze", Dialogs.minutes(a.snoozeMin) + if (a.maxSnoozes > 0) " · max ${a.maxSnoozes}×" else " · onbeperkt", ui.bubble("snooze", Pal.ACCENT)) {
                 Dialogs.choose(this@AlarmActivity, "Snooze-tijd", listOf(1, 3, 5, 9, 10, 15, 20, 30).map { Dialogs.minutes(it) to it }, a.snoozeMin) { m ->
                     Dialogs.choose(this@AlarmActivity, "Hoe vaak?", listOf("Onbeperkt" to 0, "1 keer" to 1, "2 keer" to 2, "3 keer" to 3, "5 keer" to 5), a.maxSnoozes) {
                         set(a.copy(snoozeMin = m, maxSnoozes = it))
                     }
+                }
+            }
+        }
+
+        ui.section(c, "Uitzetten", "Een kleine opdracht voor je de wekker kunt uitzetten. Het geluid wordt zachter zolang je bezig bent. Snoozen blijft gewoon kunnen.")
+        ui.card(c) {
+            row("Opdracht", Challenge.label(a.challenge), ui.bubble("calculate", if (a.challenge != "none") Pal.ACCENT else Pal.SUB)) {
+                Dialogs.choose(this@AlarmActivity, "Opdracht", Challenge.KINDS.map { Challenge.label(it) to it }, a.challenge) { set(a.copy(challenge = it)) }
+            }
+            if (a.challenge != "none") {
+                row("Moeilijkheid", listOf("Makkelijk", "Normaal", "Pittig")[a.challengeLevel - 1], ui.bubble("tune", Pal.ACCENT)) {
+                    Dialogs.choose(this@AlarmActivity, "Moeilijkheid", listOf("Makkelijk" to 1, "Normaal" to 2, "Pittig" to 3), a.challengeLevel) { set(a.copy(challengeLevel = it)) }
+                }
+                if (a.challenge != "type") row("Hoeveel", when (a.challenge) {
+                    "math" -> "${a.challengeCount} sommen"
+                    "shake" -> "${Challenge.shakes(a.challengeLevel, a.challengeCount)} keer schudden"
+                    else -> "${Challenge.taps(a.challengeLevel, a.challengeCount)} bollen"
+                }, ui.bubble("repeat", Pal.ACCENT)) {
+                    Dialogs.choose(this@AlarmActivity, "Hoeveel", listOf(1, 2, 3, 4, 5, 7, 10).map { "${it}×" to it }, a.challengeCount) { set(a.copy(challengeCount = it)) }
                 }
             }
         }

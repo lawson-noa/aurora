@@ -51,6 +51,16 @@ data class Alarm(
     val skipUntil: Long = 0,
     /** Alarm volume while ringing, as % of the phone's maximum. 0 = leave the phone's alarm volume. */
     val volumePct: Int = 85,
+    /** What you must do before the alarm goes off: "none", "math", "shake", "type", "tap". */
+    val challenge: String = "none",
+    /** 1 = easy, 2 = medium, 3 = hard. */
+    val challengeLevel: Int = 2,
+    /** How many problems / shakes ×10 / targets. */
+    val challengeCount: Int = 3,
+    /** Belgian public holidays: a repeating alarm stays quiet. */
+    val skipHolidays: Boolean = false,
+    /** Notification a while before the alarm with "Nu uitzetten" (woke up early). */
+    val earlyNotice: Boolean = true,
 ) {
     val repeating get() = days != 0
     val timeText get() = "%02d:%02d".format(hour, minute)
@@ -61,6 +71,8 @@ data class Alarm(
         "snoozeMin" to snoozeMin, "maxSnoozes" to maxSnoozes, "sunriseMin" to sunriseMin, "torch" to torch,
         "lights" to lights, "lightsMin" to lightsMin, "lightsPct" to lightsPct, "lightsEntities" to lightsEntities,
         "awake" to awake, "awakeAfterMin" to awakeAfterMin, "awakeTimeoutSec" to awakeTimeoutSec, "skipUntil" to skipUntil, "volumePct" to volumePct,
+        "challenge" to challenge, "challengeLevel" to challengeLevel, "challengeCount" to challengeCount,
+        "skipHolidays" to skipHolidays, "earlyNotice" to earlyNotice,
     )
 
     companion object {
@@ -96,6 +108,11 @@ data class Alarm(
                 awakeTimeoutSec = m.path("awakeTimeoutSec").int(d.awakeTimeoutSec).coerceAtLeast(10),
                 skipUntil = m.path("skipUntil").long(0),
                 volumePct = m.path("volumePct").int(d.volumePct).coerceIn(0, 100),
+                challenge = m.path("challenge").str("none").takeIf { it in Challenge.KINDS } ?: "none",
+                challengeLevel = m.path("challengeLevel").int(2).coerceIn(1, 3),
+                challengeCount = m.path("challengeCount").int(3).coerceIn(1, 10),
+                skipHolidays = m.path("skipHolidays").bool(false),
+                earlyNotice = m.path("earlyNotice").bool(true),
             )
         }
 
@@ -118,9 +135,10 @@ object Schedule {
         if (!a.enabled) return null
         val t = LocalTime.of(a.hour, a.minute)
         var date: LocalDate = now.toLocalDate()
-        for (i in 0..8) {
+        for (i in 0..21) {
             val candidate = ZonedDateTime.of(date, t, now.zone)
-            val dayOk = !a.repeating || isOn(a.days, date.dayOfWeek)
+            val dayOk = (!a.repeating || isOn(a.days, date.dayOfWeek)) &&
+                !(a.repeating && a.skipHolidays && Holidays.name(date) != null)
             if (dayOk && candidate.isAfter(now) && candidate.toInstant().toEpochMilli() > a.skipUntil) return candidate
             date = date.plusDays(1)
         }
@@ -278,4 +296,77 @@ data class Place(val name: String, val zone: String) {
             return if (m == 0) "$sign$h u" else "$sign$h u $m"
         }
     }
+}
+
+
+/** Belgian public holidays (wettelijke feestdagen), computed offline. */
+object Holidays {
+    /** Easter Sunday (Gregorian, anonymous algorithm). */
+    fun easter(year: Int): LocalDate {
+        val a = year % 19; val b = year / 100; val c = year % 100
+        val d = b / 4; val e = b % 4; val f = (b + 8) / 25; val g = (b - f + 1) / 3
+        val h = (19 * a + b - d - g + 15) % 30; val i = c / 4; val k = c % 4
+        val l = (32 + 2 * e + 2 * i - h - k) % 7; val m = (a + 11 * h + 22 * l) / 451
+        val month = (h + l - 7 * m + 114) / 31; val day = ((h + l - 7 * m + 114) % 31) + 1
+        return LocalDate.of(year, month, day)
+    }
+
+    fun all(year: Int): Map<LocalDate, String> {
+        val e = easter(year)
+        return linkedMapOf(
+            LocalDate.of(year, 1, 1) to "Nieuwjaar",
+            e.plusDays(1) to "Paasmaandag",
+            LocalDate.of(year, 5, 1) to "Dag van de Arbeid",
+            e.plusDays(39) to "O.L.H. Hemelvaart",
+            e.plusDays(50) to "Pinkstermaandag",
+            LocalDate.of(year, 7, 21) to "Nationale feestdag",
+            LocalDate.of(year, 8, 15) to "O.L.V. Hemelvaart",
+            LocalDate.of(year, 11, 1) to "Allerheiligen",
+            LocalDate.of(year, 11, 11) to "Wapenstilstand",
+            LocalDate.of(year, 12, 25) to "Kerstmis",
+        )
+    }
+
+    fun name(d: LocalDate): String? = all(d.year)[d]
+
+    /** The next holiday on or after [from]. */
+    fun next(from: LocalDate): Pair<LocalDate, String> =
+        (all(from.year) + all(from.year + 1)).entries.filter { !it.key.isBefore(from) }.minByOrNull { it.key }!!.toPair()
+}
+
+/** Wake-up challenges: pure logic, so the problems are unit-tested. */
+object Challenge {
+    val KINDS = listOf("none", "math", "shake", "type", "tap")
+
+    fun label(kind: String) = when (kind) {
+        "math" -> "Rekensom"; "shake" -> "Schudden"; "type" -> "Zin overtypen"; "tap" -> "Bewegende bollen tikken"; else -> "Geen"
+    }
+
+    data class Problem(val text: String, val answer: Int)
+
+    fun math(level: Int, rnd: java.util.Random): Problem = when (level.coerceIn(1, 3)) {
+        1 -> { val a = 2 + rnd.nextInt(18); val b = 2 + rnd.nextInt(18); Problem("$a + $b", a + b) }
+        2 -> if (rnd.nextBoolean()) { val a = 12 + rnd.nextInt(80); val b = 12 + rnd.nextInt(80); Problem("$a + $b", a + b) }
+             else { val a = 3 + rnd.nextInt(10); val b = 3 + rnd.nextInt(10); Problem("$a × $b", a * b) }
+        else -> { val a = 6 + rnd.nextInt(14); val b = 3 + rnd.nextInt(9); val c = 10 + rnd.nextInt(90); Problem("$a × $b + $c", a * b + c) }
+    }
+
+    private val PHRASES = listOf(
+        "Ik sta nu op en begin mijn dag",
+        "Vandaag wordt een goede dag",
+        "Eerst water drinken dan pas mijn telefoon",
+        "Mijn bed is warm maar mijn dag wacht",
+        "Wie vroeg opstaat heeft meer tijd",
+        "Ik doe de gordijnen open en kijk naar buiten",
+    )
+    fun phrase(rnd: java.util.Random) = PHRASES[rnd.nextInt(PHRASES.size)]
+
+    /** Typed text counts when it matches ignoring case, punctuation and extra spaces. */
+    fun matches(typed: String, phrase: String): Boolean {
+        fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9à-ÿ ]"), "").replace(Regex("\\s+"), " ").trim()
+        return norm(typed) == norm(phrase)
+    }
+
+    fun shakes(level: Int, count: Int) = count.coerceIn(1, 10) * when (level) { 1 -> 6; 2 -> 10; else -> 16 }
+    fun taps(level: Int, count: Int) = count.coerceIn(1, 10) * when (level) { 1 -> 3; 2 -> 5; else -> 8 }
 }

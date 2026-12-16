@@ -24,13 +24,20 @@ object Scheduler {
     const val CHECK = 4
     const val TIMEOUT = 5
     const val TIMER = 6
+    const val PRE = 7
+    const val BED = 8
 
     const val EXTRA_ID = "id"
     const val EXTRA_KIND = "kind"
 
     private fun am(ctx: Context) = ctx.getSystemService(AlarmManager::class.java)
 
-    private fun code(kind: Int, id: Int) = if (kind == TIMER) 1_000_000 + id else id * 8 + kind
+    private fun code(kind: Int, id: Int) = when (kind) {
+        TIMER -> 1_000_000 + id
+        PRE -> 2_000_000 + id
+        BED -> 3_000_000 + id
+        else -> id * 8 + kind
+    }
 
     fun pi(ctx: Context, kind: Int, id: Int): PendingIntent {
         val i = Intent(ctx, AlarmReceiver::class.java).setAction("dev.aurora.FIRE.$kind.$id")
@@ -59,9 +66,19 @@ object Scheduler {
 
     /** (Re)plans the next ring, sunrise and lights of one alarm. Snoozes and checks are left alone. */
     fun schedule(ctx: Context, a: Alarm) {
-        cancel(ctx, RING, a.id); cancel(ctx, SUNRISE, a.id); cancel(ctx, LIGHTS, a.id)
-        val plan = Schedule.plan(a, ZonedDateTime.now()) ?: return
+        cancel(ctx, RING, a.id); cancel(ctx, SUNRISE, a.id); cancel(ctx, LIGHTS, a.id); cancel(ctx, PRE, a.id); cancel(ctx, BED, a.id)
+        val plan = Schedule.plan(a, ZonedDateTime.now()) ?: run { Notes.cancelEarly(ctx, a.id); return }
         clock(ctx, plan.ring, pi(ctx, RING, a.id))
+        val s = Store.of(ctx)
+        val now = System.currentTimeMillis()
+        if (a.earlyNotice && s.earlyNoticeMin > 0) {
+            val at = plan.ring - s.earlyNoticeMin * 60_000L
+            if (at > now) { Notes.cancelEarly(ctx, a.id); exact(ctx, at, pi(ctx, PRE, a.id)) } else Notes.early(ctx, a, plan.ring)
+        } else Notes.cancelEarly(ctx, a.id)
+        if (s.sleepGoalMin > 0) {
+            val at = plan.ring - s.sleepGoalMin * 60_000L - 15 * 60_000L
+            if (at > now) exact(ctx, at, pi(ctx, BED, a.id))
+        }
         plan.sunrise?.let { exact(ctx, it, pi(ctx, SUNRISE, a.id)) }
         plan.lights?.let { exact(ctx, it, pi(ctx, LIGHTS, a.id)) }
     }
@@ -75,7 +92,7 @@ object Scheduler {
     }
 
     /** Everything for an alarm, e.g. when it's deleted. */
-    fun cancelAll(ctx: Context, id: Int) { for (k in RING..TIMEOUT) cancel(ctx, k, id) }
+    fun cancelAll(ctx: Context, id: Int) { for (k in RING..TIMEOUT) cancel(ctx, k, id); cancel(ctx, PRE, id); cancel(ctx, BED, id); Notes.cancelEarly(ctx, id) }
 
     fun snooze(ctx: Context, id: Int, minutes: Int) = clock(ctx, System.currentTimeMillis() + minutes * 60_000L, pi(ctx, SNOOZE, id))
     fun cancelSnooze(ctx: Context, id: Int) = cancel(ctx, SNOOZE, id)
@@ -101,9 +118,21 @@ class AlarmReceiver : BroadcastReceiver() {
         val kind = intent.getIntExtra(Scheduler.EXTRA_KIND, -1)
         val store = Store.of(ctx)
         when (kind) {
+            Scheduler.PRE -> {
+                val a = store.alarm(id) ?: return
+                Schedule.next(a, ZonedDateTime.now())?.let { Notes.early(ctx, a, it.toInstant().toEpochMilli()) }
+            }
+            Scheduler.BED -> {
+                val a = store.alarm(id) ?: return
+                // Only for the alarm that actually rings first.
+                val first = Schedule.nextOf(store.alarms, ZonedDateTime.now()) ?: return
+                if (first.first.id == id) Notes.bedtime(ctx, a, first.second.toInstant().toEpochMilli(), store.sleepGoalMin)
+            }
             Scheduler.RING -> {
                 val a = store.alarm(id) ?: return
+                Notes.cancelEarly(ctx, id)
                 store.setSnoozes(id, 0)
+                store.firstRing = System.currentTimeMillis()
                 if (store.awakePending == id) store.awakePending = -1
                 Scheduler.cancelAwake(ctx, id)
                 Notes.cancelAwake(ctx)
@@ -142,6 +171,17 @@ class ActionReceiver : BroadcastReceiver() {
         const val AWAKE_OK = "dev.aurora.AWAKE_OK"
         const val TIMER_PAUSE = "dev.aurora.TIMER_PAUSE"
         const val TIMER_CANCEL = "dev.aurora.TIMER_CANCEL"
+        const val SKIP_NEXT = "dev.aurora.SKIP_NEXT"
+
+        /** Woke up early: skip just the next ring of this alarm. */
+        fun skipNext(ctx: Context, id: Int) {
+            val s = Store.of(ctx)
+            val a = s.alarm(id) ?: return
+            val next = Schedule.next(a, ZonedDateTime.now()) ?: return
+            val n = if (a.repeating) a.copy(skipUntil = next.toInstant().toEpochMilli()) else a.copy(enabled = false)
+            s.save(n); Scheduler.cancelAll(ctx, id); Scheduler.schedule(ctx, n)
+            Notes.cancelEarly(ctx, id)
+        }
 
         fun pi(ctx: Context, action: String, id: Int): PendingIntent = PendingIntent.getBroadcast(ctx, (action.hashCode() and 0xFFFF) * 1000 + id,
             Intent(ctx, ActionReceiver::class.java).setAction(action).putExtra(Scheduler.EXTRA_ID, id),
@@ -162,6 +202,7 @@ class ActionReceiver : BroadcastReceiver() {
         val s = Store.of(ctx)
         when (intent.action) {
             AWAKE_OK -> confirmAwake(ctx)
+            SKIP_NEXT -> skipNext(ctx, id)
             TIMER_PAUSE -> s.timer(id)?.let { t ->
                 val n = if (t.running) t.pause(System.currentTimeMillis()) else t.start(System.currentTimeMillis())
                 s.saveTimer(n); Scheduler.timer(ctx, n)
@@ -182,6 +223,9 @@ object Notes {
     const val CH_AWAKE = "awake"
     const val CH_TIMERS = "timers"
     const val CH_LIGHTS = "lights"
+    const val CH_EARLY = "early"
+    private const val ID_EARLY_BASE = 500
+    private const val ID_BED = 3
     const val ID_RING = 1
     const val ID_AWAKE = 2
     private const val ID_TIMER_BASE = 100
@@ -205,6 +249,11 @@ object Notes {
             })
         if (nm.getNotificationChannel(CH_LIGHTS) == null) nm.createNotificationChannel(
             NotificationChannel(CH_LIGHTS, "Lampen", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+        if (nm.getNotificationChannel(CH_EARLY) == null) nm.createNotificationChannel(
+            NotificationChannel(CH_EARLY, "Komende wekker en bedtijd", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Al wakker? Zet je volgende wekker vooraf uit. En een seintje als het bedtijd is."
+                setShowBadge(false)
+            })
         if (nm.getNotificationChannel(CH_TIMERS) == null) nm.createNotificationChannel(
             NotificationChannel(CH_TIMERS, "Lopende timers", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
     }
@@ -229,6 +278,43 @@ object Notes {
     }
 
     fun cancelAwake(ctx: Context) = ctx.getSystemService(NotificationManager::class.java).cancel(ID_AWAKE)
+
+    /** "Wekker om 07:00 — Nu uitzetten", for when you're already up. */
+    fun early(ctx: Context, a: Alarm, ringAt: Long) {
+        if (!a.earlyNotice || ringAt <= System.currentTimeMillis()) return
+        channels(ctx)
+        val n = Notification.Builder(ctx, CH_EARLY)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setContentTitle("Wekker om ${a.timeText}" + if (a.label.isNotBlank()) " · ${a.label}" else "")
+            .setContentText("Al wakker? Zet hem nu uit.")
+            .setWhen(ringAt).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
+            .setTimeoutAfter(ringAt - System.currentTimeMillis())
+            .setColor(0xFFFFA26B.toInt())
+            .setContentIntent(showAppPi(ctx))
+            .addAction(Notification.Action.Builder(null, "Nu uitzetten", ActionReceiver.pi(ctx, ActionReceiver.SKIP_NEXT, a.id)).build())
+            .build()
+        try { ctx.getSystemService(NotificationManager::class.java).notify(ID_EARLY_BASE + a.id, n) } catch (e: Exception) { }
+    }
+
+    fun cancelEarly(ctx: Context, id: Int) = ctx.getSystemService(NotificationManager::class.java).cancel(ID_EARLY_BASE + id)
+
+    /** Bedtime: going to sleep in 15 minutes gives you your sleep goal. */
+    fun bedtime(ctx: Context, a: Alarm, ringAt: Long, goalMin: Int) {
+        channels(ctx)
+        val n = Notification.Builder(ctx, CH_EARLY)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setContentTitle("Bijna bedtijd")
+            .setContentText("Slaap over 15 min en je haalt ${goalMin / 60} u${if (goalMin % 60 > 0) " ${goalMin % 60}" else ""} slaap voor je wekker van ${a.timeText}.")
+            .setTimeoutAfter(60 * 60_000L)
+            .setColor(0xFF8B7CF6.toInt())
+            .setContentIntent(showAppPi(ctx))
+            .setAutoCancel(true)
+            .build()
+        try { ctx.getSystemService(NotificationManager::class.java).notify(ID_BED, n) } catch (e: Exception) { }
+    }
+
+    private fun showAppPi(ctx: Context) = PendingIntent.getActivity(ctx, 6,
+        Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
 
     /** One quiet notification per running or paused timer, with a live countdown. */
     fun timers(ctx: Context) {
