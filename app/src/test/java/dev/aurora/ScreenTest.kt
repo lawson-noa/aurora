@@ -78,6 +78,31 @@ class ScreenTest {
         shot(Robolectric.buildActivity(DetailActivity::class.java).setup().get(), "6_opstaan_detail", 1560)
     }
 
+    @Test fun serviceWritesWhatTheSensorFeels() {
+        Shadows.shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(true)
+        val acc = org.robolectric.shadows.ShadowSensor.newInstance(android.hardware.Sensor.TYPE_ACCELEROMETER)
+        Shadows.shadowOf(app.getSystemService(android.hardware.SensorManager::class.java)).addSensor(acc)
+        val c = Robolectric.buildService(SleepService::class.java, Intent().setAction("dev.aurora.sleep.START")).create()
+        val zero = android.os.SystemClock.elapsedRealtimeNanos()
+        c.startCommand(0, 1)
+        val s = SleepStore.of(app); val from = s.recording
+        assertTrue(from > 0)
+        val r = java.util.Random(1)
+        for (i in 0 until 90 * 600) {
+            // Every ten minutes a movement of five seconds.
+            val a = if (i % 6000 in 3000 until 3050) 0.8 else 0.02
+            c.get().onSensorChanged(org.robolectric.shadows.SensorEventBuilder.newBuilder().setSensor(acc).setTimestamp(zero + i * 100_000_000L)
+                .setValues(floatArrayOf((r.nextGaussian() * a).toFloat(), (r.nextGaussian() * a).toFloat(), 9.81f + (r.nextGaussian() * a).toFloat())).build())
+        }
+        SleepService.alarmOff(app, from + 90 * 60_000L)
+        assertEquals(0L, s.recording)
+        val n = s.night(from)!!
+        assertTrue("minutes ${n.phases.size}", n.phases.size in 89..90)
+        assertTrue("moves ${n.moves}", n.moves in 8..10)
+        assertTrue(n.usable); assertEquals(0, n.missingMin)
+        s.delete(from)
+    }
+
     @Test fun serviceRecordsAndAlarmStopsIt() {
         val s = SleepStore.of(app)
         val c = Robolectric.buildService(SleepService::class.java, Intent().setAction("dev.aurora.sleep.START")).create()

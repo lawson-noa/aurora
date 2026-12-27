@@ -57,10 +57,11 @@ class NightGraph(ctx: Context, private val ui: Ui, private val night: Night) : V
             val a = i * total / bars
             val b = maxOf(a + 1, (i + 1) * total / bars)
             val part = night.phases.subList(a, b)
-            val phase = listOf(Phase.AWAKE, Phase.RESTLESS, Phase.QUIET).firstOrNull { x -> part.count { it == x } * 3 >= part.size } ?: Phase.MISSING
+            val phase = listOf(Phase.AWAKE, Phase.RESTLESS, Phase.QUIET).firstOrNull { x -> part.count { it == x } * (if (x == Phase.AWAKE) 5 else 3) >= part.size } ?: Phase.MISSING
             val peak = (a until b).maxOf { night.moving[it] } / 60f
             val f = 0.12f + 0.88f * Math.sqrt(peak.toDouble()).toFloat()
-            p.color = SleepText.color(phase)
+            // No real measurement: grey, so it never looks like good sleep.
+            p.color = if (night.usable) SleepText.color(phase) else Pal.SUB.alpha(0x80)
             c.drawRoundRect(i * bw, h * (1 - f), (i + 1) * bw - ui.dpf(1.5f), h, ui.dpf(1.5f), ui.dpf(1.5f), p)
         }
         // Whole hours underneath.
