@@ -182,7 +182,7 @@ class RingService : Service() {
         Ringing.mode = Ringing.Mode.RING
         foreground(if (again) "Je was nog niet wakker" else a.label.ifBlank { "Wekker" }, a.timeText, sunrise = false)
         hold(store.autoSnoozeMin * 60_000L + 60_000L)
-        playSound(a.sound, if (again) 5 else a.rampSec, a.volumePct)
+        playSound(a.sound, if (again) 30 else a.rampSec, a.volumePct)
         if (a.vibrate) vibrate()
         if (a.torch) { if (!hadSunrise || !torchOn) rampTorch(maxOf(a.rampSec, 5) * 1000L) }
         main.removeCallbacks(autoSnooze)
@@ -209,6 +209,7 @@ class RingService : Service() {
             if (a.awake) {
                 store.awakePending = a.id
                 Scheduler.awakeCheck(this, a)
+                AwakeService.start(this, a)
             }
         }
         finish()

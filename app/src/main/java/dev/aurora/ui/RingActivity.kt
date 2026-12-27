@@ -190,7 +190,7 @@ class RingActivity : Activity() {
                 val dismiss = if (store.holdToDismiss && a?.challenge == "none") HoldButton(this, ui, "Houd vast om uit te zetten") { off() }
                               else ghost(offLabel) { off() }
                 buttons.addView(dismiss, ui.lp(h = ui.dp(64)))
-                if (a?.awake == true) buttons.addView(ui.text("Over ${a.awakeAfterMin} min vraagt Aurora of je echt wakker bent.", 13f, 0xCCFFFFFF.toInt()).apply {
+                if (a?.awake == true) buttons.addView(ui.text(if (store.awakeAuto) "Sta op en neem je telefoon mee, dan vervalt de wakker-check." else "Over ${a.awakeAfterMin} min vraagt Aurora of je echt wakker bent.", 13f, 0xCCFFFFFF.toInt()).apply {
                     gravity = Gravity.CENTER; setShadowLayer(6f, 0f, 1f, 0x66000000)
                 }, ui.lp().apply { topMargin = ui.dp(14) })
             }

@@ -188,7 +188,7 @@ class AlarmActivity : Activity() {
             }
         }
 
-        ui.section(c, "Wakker-check", "Na het uitzetten vraagt Aurora of je echt wakker bent. Reageer je niet, dan gaat je wekker opnieuw af.")
+        ui.section(c, "Wakker-check", "Sta je op met je telefoon bij je, dan vervalt de check vanzelf. Anders vraagt Aurora of je wakker bent. Reageer je niet, dan gaat je wekker opnieuw af.")
         ui.card(c) {
             switch("Ben je echt wakker?", null, { a.awake }) { set(a.copy(awake = it)) }
             if (a.awake) {

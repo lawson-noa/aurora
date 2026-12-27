@@ -196,8 +196,8 @@ class MainActivity : Activity() {
         }
 
         if (store.awakePending >= 0) ui.card(c) {
-            // Deliberately no button: confirming before you're asked would defeat the check.
-            info("Wakker-check volgt. Aurora vraagt het je zo dadelijk met een melding; reageer je niet, dan gaat je wekker opnieuw af.", "verified", Pal.ACCENT)
+            info(if (store.awakeAuto) "Wakker-check volgt. Loop even rond of gebruik je telefoon, dan vervalt hij vanzelf." else "Wakker-check volgt.", "verified", Pal.ACCENT)
+            buttons("Ik ben al op" to { startActivity(Intent(this@MainActivity, AwakeActivity::class.java)) })
         }
 
         if (!Setup.allOk(this)) ui.card(c) {
@@ -570,6 +570,7 @@ class MainActivity : Activity() {
             }
             switch("Trillen", "Standaard aan voor nieuwe wekkers", { store.defVibrate }) { store.defVibrate = it }
             switch("Wakker-check", "Na het uitzetten vraagt Aurora of je echt wakker bent", { store.defAwake }) { store.defAwake = it }
+            switch("Zelf merken dat je op bent", "Loop je rond of gebruik je je telefoon, dan vervalt de wakker-check", { store.awakeAuto }) { store.awakeAuto = it }
             row("Wakker-check na", Dialogs.minutes(store.defAwakeAfterMin), ui.bubble("verified", Pal.ACCENT)) {
                 Dialogs.choose(this@MainActivity, "Vraag na", listOf(1, 2, 3, 5, 10, 15, 20).map { Dialogs.minutes(it) to it }, store.defAwakeAfterMin) { store.defAwakeAfterMin = it; showTab(SETTINGS, true) }
             }

@@ -158,6 +158,7 @@ class AlarmReceiver : BroadcastReceiver() {
             Scheduler.TIMEOUT -> {
                 if (store.awakePending != id) return
                 Notes.cancelAwake(ctx)
+                store.awakePending = -1
                 RingService.start(ctx, RingService.MODE_AGAIN, id)
             }
             Scheduler.TIMER -> RingService.start(ctx, RingService.MODE_TIMER, id)

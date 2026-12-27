@@ -78,6 +78,26 @@ class ScreenTest {
         shot(Robolectric.buildActivity(DetailActivity::class.java).setup().get(), "6_opstaan_detail", 1560)
     }
 
+    @Test fun gettingUpCancelsTheAwakeCheck() {
+        val store = Store.of(app); val sm = Shadows.shadowOf(app.getSystemService(android.hardware.SensorManager::class.java))
+        val acc = org.robolectric.shadows.ShadowSensor.newInstance(android.hardware.Sensor.TYPE_ACCELEROMETER); sm.addSensor(acc)
+        Shadows.shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(true)
+        val a = dev.aurora.alarm.Alarm(1); store.save(a); store.awakePending = 1
+        val main = Shadows.shadowOf(Looper.getMainLooper())
+        val svc = Robolectric.buildService(dev.aurora.alarm.AwakeService::class.java, Intent().putExtra("id", 1)).create().startCommand(0, 1).get()
+        fun run(walk: Boolean, from: Int) {
+            for (i in from until from + 1000) { val t = i / 50.0; val up = if (walk) 2.5 * Math.sin(t * 2 * Math.PI * 1.8) else 0.0
+                svc.onSensorChanged(org.robolectric.shadows.SensorEventBuilder.newBuilder().setSensor(acc).setTimestamp((t * 1e9).toLong() + 1)
+                    .setValues(floatArrayOf(0f, 0f, (9.81 + up).toFloat())).build()) }
+            main.idleFor(java.time.Duration.ofSeconds(2))
+        }
+        run(false, 0); assertEquals(1, store.awakePending)
+        assertTrue(shot(main(0), "8_check_volgt", 1560).contains("Ik ben al op"))
+        shot(Robolectric.buildActivity(dev.aurora.ui.AwakeActivity::class.java).setup().get(), "9_al_op", 1560)
+        run(true, 1000); assertEquals(-1, store.awakePending)
+        store.delete(1)
+    }
+
     @Test fun serviceWritesWhatTheSensorFeels() {
         Shadows.shadowOf(app.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(true)
         val acc = org.robolectric.shadows.ShadowSensor.newInstance(android.hardware.Sensor.TYPE_ACCELEROMETER)

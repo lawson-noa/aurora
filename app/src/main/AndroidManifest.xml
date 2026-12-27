@@ -73,6 +73,22 @@
 
         <activity android:name=".ui.DetailActivity" android:exported="false" />
 
+        <activity
+            android:name=".ui.AwakeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:screenOrientation="portrait"
+            android:taskAffinity="dev.aurora.awake" />
+
+        <service
+            android:name=".alarm.AwakeService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Notices for a few minutes after the alarm that the user got up, so the wake-up check can be skipped" />
+        </service>
+
         <!-- Movement of the mattress during the night. Needs no permission below 200 samples a second. -->
         <service
             android:name=".sleep.SleepService"

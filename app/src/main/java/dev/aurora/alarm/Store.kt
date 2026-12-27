@@ -43,6 +43,9 @@ class Store private constructor(ctx: Context) {
         get() = sp.getInt("awake_pending", -1)
         set(v) = sp.edit().putInt("awake_pending", v).commit().let { }
 
+    /** Notice by yourself that the user is up (walking, using the phone) and skip the check. */
+    var awakeAuto: Boolean get() = sp.getBoolean("awake_auto", true); set(v) = sp.edit().putBoolean("awake_auto", v).apply()
+
     // ---------- timers ----------
 
     @get:Synchronized @set:Synchronized
