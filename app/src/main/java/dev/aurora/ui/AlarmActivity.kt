@@ -169,7 +169,7 @@ class AlarmActivity : Activity() {
         ui.card(c) {
             if (!store.haConfigured) {
                 info("Stel eerst Home Assistant in (Instellingen → Home Assistant).", "lightbulb")
-                buttons("Naar instellingen" to { startActivity(Intent(this@AlarmActivity, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, 3).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)) })
+                buttons("Naar instellingen" to { startActivity(Intent(this@AlarmActivity, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, MainActivity.SETTINGS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)) })
             } else {
                 switch("Lampen aan voor de wekker", null, { a.lights }) { set(a.copy(lights = it)) }
                 if (a.lights) {

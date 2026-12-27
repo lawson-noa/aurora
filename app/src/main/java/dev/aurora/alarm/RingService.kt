@@ -166,6 +166,7 @@ class RingService : Service() {
                 if (it.repeating) it.copy(skipUntil = Ringing.sunriseTo + 60_000) else it.copy(enabled = false)
             }
             store.save(updated); Scheduler.schedule(this, updated)
+            dev.aurora.sleep.SleepService.alarmOff(this, System.currentTimeMillis())
             Toast.makeText(this, "Wekker van ${a.timeText} overgeslagen", Toast.LENGTH_SHORT).show()
         }
         finish()
@@ -201,7 +202,9 @@ class RingService : Service() {
         if (!preview) {
             Scheduler.cancelSnooze(this, a.id)
             val now = System.currentTimeMillis()
-            store.logWake(store.firstRing.takeIf { it in (now - 6 * 3600_000L)..now } ?: Ringing.ringFrom, now, store.snoozes(a.id))
+            val first = store.firstRing.takeIf { it in (now - 6 * 3600_000L)..now } ?: Ringing.ringFrom
+            store.logWake(first, now, store.snoozes(a.id))
+            dev.aurora.sleep.SleepService.alarmOff(this, first)
             store.setSnoozes(a.id, 0)
             if (a.awake) {
                 store.awakePending = a.id

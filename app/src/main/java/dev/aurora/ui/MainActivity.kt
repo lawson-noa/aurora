@@ -31,6 +31,10 @@ import dev.aurora.alarm.Schedule
 import dev.aurora.alarm.Scheduler
 import dev.aurora.alarm.Store
 import dev.aurora.alarm.TimerItem
+import dev.aurora.core.Night
+import dev.aurora.core.Rise
+import dev.aurora.sleep.SleepService
+import dev.aurora.sleep.SleepStore
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -39,7 +43,13 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
-    companion object { const val EXTRA_TAB = "tab" }
+    companion object {
+        const val EXTRA_TAB = "tab"
+        const val SLEEP = 1
+        const val TIMERS = 2
+        const val WORLD = 3
+        const val SETTINGS = 4
+    }
 
     private lateinit var ui: Ui
     private lateinit var store: Store
@@ -47,7 +57,7 @@ class MainActivity : Activity() {
     private lateinit var nav: LinearLayout
     private var tab = 0
     private val main = Handler(Looper.getMainLooper())
-    private val tabs = listOf("Wekkers" to "alarm", "Timers" to "timer", "Wereldklok" to "public", "Instellingen" to "settings")
+    private val tabs = listOf("Wekkers" to "alarm", "Slaap" to "bedtime", "Timers" to "timer", "Wereldklok" to "public", "Instellingen" to "settings")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,7 +75,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putInt(EXTRA_TAB, tab) }
 
-    override fun onResume() { super.onResume(); showTab(tab, keepScroll = true); main.post(tick) }
+    override fun onResume() { super.onResume(); SleepService.resume(this); showTab(tab, keepScroll = true); main.post(tick) }
     override fun onPause() { main.removeCallbacks(tick); super.onPause() }
 
     private val tick = object : Runnable {
@@ -83,7 +93,7 @@ class MainActivity : Activity() {
             val item = ui.vertical().apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 addView(FrameLayout(this@MainActivity), LinearLayout.LayoutParams(ui.dp(58), ui.dp(32)))
-                addView(ui.text(title, 12f, Pal.SUB, bold = true).apply { gravity = Gravity.CENTER }, ui.lp().apply { topMargin = ui.dp(4) })
+                addView(ui.text(title, 11.5f, Pal.SUB, bold = true).apply { gravity = Gravity.CENTER; maxLines = 1 }, ui.lp().apply { topMargin = ui.dp(4) })
                 setOnClickListener { showTab(i) }
             }
             nav.addView(item, ui.lp(0, weight = 1f))
@@ -119,8 +129,9 @@ class MainActivity : Activity() {
         body.addView(scroll)
         when (i) {
             0 -> buildAlarms(c)
-            1 -> buildTimers(c)
-            2 -> buildWorld(c)
+            SLEEP -> buildSleep(c)
+            TIMERS -> buildTimers(c)
+            WORLD -> buildWorld(c)
             else -> buildSettings(c)
         }
         if (keepScroll) scroll.post { scroll.scrollTo(0, old) }
@@ -190,7 +201,7 @@ class MainActivity : Activity() {
         }
 
         if (!Setup.allOk(this)) ui.card(c) {
-            row("Je wekker is nog niet helemaal betrouwbaar", "Tik om de laatste rechten te geven", ui.bubble("warning", Pal.WARN)) { showTab(3) }
+            row("Je wekker is nog niet helemaal betrouwbaar", "Tik om de laatste rechten te geven", ui.bubble("warning", Pal.WARN)) { showTab(SETTINGS) }
         }
 
         val alarms = store.alarms
@@ -265,24 +276,111 @@ class MainActivity : Activity() {
 
     /** How you've been getting up: last two weeks of dismissals. */
     private fun wakeStats(c: LinearLayout) {
-        val h = store.history.mapNotNull { l -> l.split('|').takeIf { it.size == 3 }?.let { Triple(it[0].toLongOrNull() ?: return@mapNotNull null, it[1].toLongOrNull() ?: return@mapNotNull null, it[2].toIntOrNull() ?: 0) } }
-            .filter { it.second > System.currentTimeMillis() - 14 * 86_400_000L }
+        val h = Rise.parse(store.history, System.currentTimeMillis() - 14 * 86_400_000L).takeLast(14)
         if (h.isEmpty()) return
-        val avgUp = h.map { (it.second - it.first) / 60_000.0 }.average()
-        val avgSnooze = h.map { it.third }.average()
-        val noSnooze = h.count { it.third == 0 }
+        val avgUp = h.map { it.minutes }.average()
+        val avgSnooze = h.map { it.snoozes }.average()
+        val last = h.last()
+        val open = { startActivity(Intent(this, DetailActivity::class.java)) }
         ui.section(c, "Opstaan", "Je laatste ${h.size} keer wakker worden (14 dagen)")
         ui.card(c) {
-            row("Gemiddeld uit bed na", "%.0f min na de eerste keer rinkelen".format(avgUp), ui.bubble("timer", Pal.ACCENT))
-            row("Snoozes", "%.1f per keer · %d van de %d keer zonder snooze".format(avgSnooze, noSnooze, h.size), ui.bubble("snooze", if (avgSnooze < 1) Pal.GOOD else Pal.WARN))
-            val graph = ui.horizontal().apply { gravity = Gravity.BOTTOM; setPadding(ui.dp(18), ui.dp(6), ui.dp(18), ui.dp(14)) }
-            val maxUp = h.maxOf { it.second - it.first }.coerceAtLeast(60_000)
-            h.takeLast(14).forEach { e ->
-                val f = ((e.second - e.first).toFloat() / maxUp).coerceIn(0.06f, 1f)
-                graph.addView(View(this@MainActivity).apply { background = ui.rounded(if (e.third == 0) Pal.GOOD else Pal.ACCENT, 4) },
-                    LinearLayout.LayoutParams(0, (ui.dp(60) * f).toInt(), 1f).apply { marginEnd = ui.dp(4) })
+            row("Laatste keer: %.0f min".format(last.minutes), Rise.word(last.minutes) + " · wekker ${SleepText.time(last.ring)}, uitgezet ${SleepText.time(last.up)}",
+                ui.bubble("timer", SleepText.color(Rise.grade(last.minutes))), onClick = open)
+            row("Gemiddeld %.0f min".format(avgUp), Rise.word(avgUp) + " · %.1f snooze per keer".format(avgSnooze),
+                ui.bubble("snooze", SleepText.color(Rise.grade(avgUp))), onClick = open)
+            val graph = ui.horizontal().apply { gravity = Gravity.BOTTOM; setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(14)); setOnClickListener { open() } }
+            // At least half an hour high, so a normal morning doesn't look like a peak.
+            val top = h.maxOf { it.minutes }.coerceAtLeast(30.0)
+            h.forEach { e ->
+                val col = ui.vertical().apply { gravity = Gravity.CENTER_HORIZONTAL }
+                col.addView(ui.text("%.0f".format(e.minutes), 10.5f, Pal.SUB).apply { gravity = Gravity.CENTER })
+                col.addView(View(this@MainActivity).apply { background = ui.rounded(SleepText.color(Rise.grade(e.minutes)), 4) },
+                    LinearLayout.LayoutParams(ui.dp(14), (ui.dp(60) * (e.minutes / top).coerceIn(0.06, 1.0)).toInt()).apply { topMargin = ui.dp(3) })
+                graph.addView(col, ui.lp(0, weight = 1f))
             }
             custom(graph)
+        }
+    }
+
+    // ---------------------------------------------------------------- sleep
+
+    private fun buildSleep(c: LinearLayout) {
+        header(c, "Slaap")
+        val sleep = SleepStore.of(this)
+        val from = sleep.recording
+        val hero = ui.vertical().apply {
+            setPadding(ui.dp(22), ui.dp(20), ui.dp(22), ui.dp(20))
+            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF17301F.toInt(), 0xFF4A1626.toInt(), 0xFF8C5A1E.toInt())).apply { cornerRadius = ui.dpf(26f) }
+        }
+        fun light(s: String, size: Float) = ui.text(s, size, Color.WHITE).apply { typeface = android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL) }
+        if (from > 0) {
+            hero.addView(ui.text("METING LOOPT SINDS ${SleepText.time(from)}", 13f, 0xE6FFFFFF.toInt(), bold = true).apply { letterSpacing = 0.06f })
+            val time = light("", 46f)
+            hero.addView(time)
+            val live = LiveGraph(this, ui) { SleepService.liveLevels() }
+            hero.addView(live, ui.lp(h = ui.dp(64)).apply { topMargin = ui.dp(6) })
+            hero.addView(ui.text("Dit voelt je telefoon nu. Klop op je matras: zie je de lijn springen, dan ligt hij goed.", 13.5f, 0xE6FFFFFF.toInt()), ui.lp().apply { topMargin = ui.dp(8); bottomMargin = ui.dp(14) })
+            hero.addView(ui.pill("Stoppen", filled = true) { SleepService.finish(this, 0); showTab(SLEEP) })
+            ui.bind {
+                time.text = SleepText.dur(((System.currentTimeMillis() - from) / 60_000).toInt().coerceAtLeast(0))
+                live.invalidate()
+                // Your alarm or a long time awake can end it while this screen is open.
+                if (sleep.recording == 0L) main.post { if (tab == SLEEP) showTab(SLEEP) }
+            }
+        } else {
+            hero.addView(ui.text("VANNACHT METEN", 13f, 0xE6FFFFFF.toInt(), bold = true).apply { letterSpacing = 0.06f })
+            hero.addView(light("Slaap wel", 38f))
+            hero.addView(ui.text("Leg je telefoon op je matras naast je kussen, scherm naar beneden en liefst aan de lader. Niet onder je kussen of deken: dan wordt hij te warm. Je wekker stopt de meting vanzelf.", 13.5f, 0xE6FFFFFF.toInt()),
+                ui.lp().apply { topMargin = ui.dp(6); bottomMargin = ui.dp(14) })
+            hero.addView(ui.pill("Ik ga slapen", filled = true) {
+                if (!SleepService.hasSensor(this)) Toast.makeText(this, "Deze telefoon heeft geen bewegingssensor.", Toast.LENGTH_LONG).show()
+                else { SleepService.start(this); main.postDelayed({ if (tab == SLEEP) showTab(SLEEP) }, 400) }
+            })
+        }
+        c.addView(hero, ui.lp().apply { bottomMargin = ui.dp(12) })
+
+        val nights = sleep.starts().take(30).mapNotNull { sleep.night(it) }
+        if (nights.isEmpty()) {
+            ui.card(c) {
+                info("Aurora meet de bewegingen van je matras, elke seconde, en rekent daar je slaap uit. Kan hij niets meten, dan zegt hij dat ook.", "info", Pal.ACCENT)
+                info("Alles blijft op je telefoon. Geen microfoon, geen internet.", "verified", Pal.GOOD)
+            }
+            return
+        }
+        fun open(n: Night) = startActivity(Intent(this, DetailActivity::class.java).putExtra(DetailActivity.EXTRA_NIGHT, n.start))
+
+        val n = nights.first()
+        val box = ui.vertical().apply {
+            setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(12))
+            background = ui.ripple(ui.rounded(Pal.CARD, 22), 22)
+            setOnClickListener { open(n) }
+        }
+        box.addView(ui.text("LAATSTE NACHT · " + SleepText.date(n.start).uppercase(), 12.5f, Pal.ACCENT, bold = true).apply { letterSpacing = 0.06f })
+        if (n.usable) {
+            box.addView(ui.text(SleepText.dur(n.sleepMin), 40f, Pal.TEXT).apply { typeface = android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL) })
+            box.addView(ui.text("${SleepText.time(n.sleepAt)} tot ${SleepText.time(n.wakeAt)} · ${n.awakeMin} min wakker · ${n.moves}× bewogen", 13.5f, Pal.SUB))
+            SleepText.problem(n.quality)?.let { (t, _) -> box.addView(ui.text(t, 13.5f, Pal.WARN)) }
+        } else SleepText.problem(n.quality)?.let { (t, why) ->
+            box.addView(ui.text(t, 20f, Pal.TEXT, bold = true), ui.lp().apply { topMargin = ui.dp(4) })
+            box.addView(ui.text(why, 13.5f, Pal.SUB))
+        }
+        box.addView(NightGraph(this, ui, n), ui.lp(h = ui.dp(110)).apply { topMargin = ui.dp(12) })
+        c.addView(box, ui.lp().apply { bottomMargin = ui.dp(12) })
+
+        val good = nights.filter { it.usable }.take(7)
+        if (good.size >= 2) ui.card(c) {
+            val avg = good.map { it.sleepMin }.average().toInt()
+            row("Gemiddeld ${SleepText.dur(avg)}", "Je laatste ${good.size} gemeten nachten" + (if (store.sleepGoalMin > 0) " · doel ${Dialogs.minutes(store.sleepGoalMin)}" else ""),
+                ui.bubble("bedtime", if (store.sleepGoalMin == 0 || avg >= store.sleepGoalMin - 30) SleepText.QUIET else SleepText.RESTLESS))
+        }
+        if (nights.size > 1) {
+            ui.section(c, "Vorige nachten")
+            ui.card(c) {
+                for (o in nights.drop(1)) row(SleepText.date(o.start).replaceFirstChar { it.uppercase() },
+                    if (o.usable) "${SleepText.dur(o.sleepMin)} · ${SleepText.time(o.sleepAt)} tot ${SleepText.time(o.wakeAt)}" else SleepText.problem(o.quality)?.first,
+                    ui.bubble("bedtime", if (o.usable) SleepText.QUIET else Pal.SUB)) { open(o) }
+            }
         }
     }
 
@@ -327,7 +425,7 @@ class MainActivity : Activity() {
         row.addView(FrameLayout(this).apply {
             background = ui.ripple(ui.rounded(Pal.BAD.alpha(0x1F), 14), 14)
             addView(ui.icon("delete", Pal.BAD, 20), FrameLayout.LayoutParams(ui.dp(20), ui.dp(20), Gravity.CENTER))
-            setOnClickListener { store.deleteTimer(id); Scheduler.cancelTimer(this@MainActivity, id); showTab(1, keepScroll = true) }
+            setOnClickListener { store.deleteTimer(id); Scheduler.cancelTimer(this@MainActivity, id); showTab(TIMERS, keepScroll = true) }
         }, LinearLayout.LayoutParams(ui.dp(46), ui.dp(44)))
         box.addView(row)
         c.addView(box, ui.lp().apply { bottomMargin = ui.dp(10) })
@@ -346,7 +444,7 @@ class MainActivity : Activity() {
         val t = TimerItem(store.newTimerId(), label, ms).start(System.currentTimeMillis())
         store.saveTimer(t); Scheduler.timer(this, t)
         if (ms % 60_000 == 0L) store.recentTimers = listOf((ms / 60_000).toInt()) + store.recentTimers
-        showTab(1, keepScroll = true)
+        showTab(TIMERS, keepScroll = true)
     }
 
     private fun customTimer() {
@@ -390,7 +488,7 @@ class MainActivity : Activity() {
                 background = ui.ripple(ui.rounded(Pal.CARD, 22), 22)
                 setOnLongClickListener {
                     Dialogs.confirm(this@MainActivity, "${p.name} verwijderen?", "Uit je wereldklok halen.", "Verwijderen") {
-                        store.places = store.places.filter { it != p }; showTab(2, keepScroll = true)
+                        store.places = store.places.filter { it != p }; showTab(WORLD, keepScroll = true)
                     }; true
                 }
             }
@@ -435,7 +533,7 @@ class MainActivity : Activity() {
                     addView(ui.text(now.atZone(z).format(DateTimeFormatter.ofPattern("HH:mm")), 14f, Pal.SUB))
                     setOnClickListener {
                         if (store.places.none { it.zone == p.zone && it.name == p.name }) store.places = store.places + p
-                        dialog.dismiss(); showTab(2, keepScroll = true)
+                        dialog.dismiss(); showTab(WORLD, keepScroll = true)
                     }
                 })
             }
@@ -465,18 +563,18 @@ class MainActivity : Activity() {
         ui.section(c, "Standaard voor nieuwe wekkers")
         ui.card(c) {
             row("Snooze", Dialogs.minutes(store.defSnoozeMin), ui.bubble("snooze", Pal.ACCENT)) {
-                Dialogs.choose(this@MainActivity, "Snooze", listOf(1, 3, 5, 9, 10, 15, 20, 30).map { Dialogs.minutes(it) to it }, store.defSnoozeMin) { store.defSnoozeMin = it; showTab(3, true) }
+                Dialogs.choose(this@MainActivity, "Snooze", listOf(1, 3, 5, 9, 10, 15, 20, 30).map { Dialogs.minutes(it) to it }, store.defSnoozeMin) { store.defSnoozeMin = it; showTab(SETTINGS, true) }
             }
             row("Volume langzaam opbouwen", if (store.defRampSec == 0) "Uit" else Dialogs.seconds(store.defRampSec), ui.bubble("volume_up", Pal.ACCENT)) {
-                Dialogs.choose(this@MainActivity, "Volume opbouwen", listOf("Uit" to 0, "30 s" to 30, "1 min" to 60, "2 min" to 120, "5 min" to 300), store.defRampSec) { store.defRampSec = it; showTab(3, true) }
+                Dialogs.choose(this@MainActivity, "Volume opbouwen", listOf("Uit" to 0, "30 s" to 30, "1 min" to 60, "2 min" to 120, "5 min" to 300), store.defRampSec) { store.defRampSec = it; showTab(SETTINGS, true) }
             }
             switch("Trillen", "Standaard aan voor nieuwe wekkers", { store.defVibrate }) { store.defVibrate = it }
             switch("Wakker-check", "Na het uitzetten vraagt Aurora of je echt wakker bent", { store.defAwake }) { store.defAwake = it }
             row("Wakker-check na", Dialogs.minutes(store.defAwakeAfterMin), ui.bubble("verified", Pal.ACCENT)) {
-                Dialogs.choose(this@MainActivity, "Vraag na", listOf(1, 2, 3, 5, 10, 15, 20).map { Dialogs.minutes(it) to it }, store.defAwakeAfterMin) { store.defAwakeAfterMin = it; showTab(3, true) }
+                Dialogs.choose(this@MainActivity, "Vraag na", listOf(1, 2, 3, 5, 10, 15, 20).map { Dialogs.minutes(it) to it }, store.defAwakeAfterMin) { store.defAwakeAfterMin = it; showTab(SETTINGS, true) }
             }
             row("Tijd om te antwoorden", Dialogs.seconds(store.defAwakeTimeoutSec), ui.bubble("schedule", Pal.ACCENT)) {
-                Dialogs.choose(this@MainActivity, "Tijd om te antwoorden", listOf(20, 30, 60, 90, 120, 180).map { Dialogs.seconds(it) to it }, store.defAwakeTimeoutSec) { store.defAwakeTimeoutSec = it; showTab(3, true) }
+                Dialogs.choose(this@MainActivity, "Tijd om te antwoorden", listOf(20, 30, 60, 90, 120, 180).map { Dialogs.seconds(it) to it }, store.defAwakeTimeoutSec) { store.defAwakeTimeoutSec = it; showTab(SETTINGS, true) }
             }
         }
 
@@ -484,16 +582,16 @@ class MainActivity : Activity() {
         ui.card(c) {
             row("Slaapdoel en bedtijd-seintje", if (store.sleepGoalMin == 0) "Uit" else "${Dialogs.minutes(store.sleepGoalMin)} · seintje 15 min voor bedtijd", ui.bubble("bedtime", Pal.ACCENT)) {
                 Dialogs.choose(this@MainActivity, "Slaapdoel", listOf("Uit" to 0) + listOf(360, 390, 420, 450, 480, 510, 540).map { Dialogs.minutes(it) to it }, store.sleepGoalMin) {
-                    store.sleepGoalMin = it; Scheduler.scheduleAll(this@MainActivity); showTab(3, true)
+                    store.sleepGoalMin = it; Scheduler.scheduleAll(this@MainActivity); showTab(SETTINGS, true)
                 }
             }
             row("'Al wakker?'-melding", if (store.earlyNoticeMin == 0) "Uit" else "${Dialogs.minutes(store.earlyNoticeMin)} voor je wekker, met 'Nu uitzetten'", ui.bubble("notifications", Pal.ACCENT)) {
                 Dialogs.choose(this@MainActivity, "Melding vooraf", listOf("Uit" to 0, "15 min" to 15, "30 min" to 30, "1 u" to 60, "2 u" to 120), store.earlyNoticeMin) {
-                    store.earlyNoticeMin = it; Scheduler.scheduleAll(this@MainActivity); showTab(3, true)
+                    store.earlyNoticeMin = it; Scheduler.scheduleAll(this@MainActivity); showTab(SETTINGS, true)
                 }
             }
             row("Standaard uitzet-opdracht", Challenge.label(store.defChallenge), ui.bubble("calculate", Pal.ACCENT)) {
-                Dialogs.choose(this@MainActivity, "Uitzet-opdracht", Challenge.KINDS.map { Challenge.label(it) to it }, store.defChallenge) { store.defChallenge = it; showTab(3, true) }
+                Dialogs.choose(this@MainActivity, "Uitzet-opdracht", Challenge.KINDS.map { Challenge.label(it) to it }, store.defChallenge) { store.defChallenge = it; showTab(SETTINGS, true) }
             }
         }
 
@@ -502,17 +600,17 @@ class MainActivity : Activity() {
             switch("Volledige wekker tijdens een telefoongesprek", "Speelt luid via de luidspreker, zoals Sleep. Uit: een zachte pieptoon in je oor", { store.fullDuringCall }) { store.fullDuringCall = it }
             switch("Ingedrukt houden om uit te zetten", "Zo zet je hem niet half slapend per ongeluk uit", { store.holdToDismiss }) { store.holdToDismiss = it }
             row("Vanzelf snoozen na", Dialogs.minutes(store.autoSnoozeMin), ui.bubble("update", Pal.ACCENT)) {
-                Dialogs.choose(this@MainActivity, "Vanzelf snoozen na", listOf(3, 5, 10, 15, 20, 30).map { Dialogs.minutes(it) to it }, store.autoSnoozeMin) { store.autoSnoozeMin = it; showTab(3, true) }
+                Dialogs.choose(this@MainActivity, "Vanzelf snoozen na", listOf(3, 5, 10, 15, 20, 30).map { Dialogs.minutes(it) to it }, store.autoSnoozeMin) { store.autoSnoozeMin = it; showTab(SETTINGS, true) }
             }
         }
 
         ui.section(c, "Home Assistant", "Voor lampen die langzaam aangaan voor je wekker.")
         ui.card(c) {
             row("Adres", store.haUrl.ifBlank { "Niet ingesteld, bv. home.doxima.be" }, ui.bubble("link", if (store.haUrl.isBlank()) Pal.WARN else Pal.ACCENT)) {
-                Dialogs.text(this@MainActivity, "Home Assistant-adres", store.haUrl, "home.doxima.be", uri = true) { store.haUrl = it; showTab(3, true) }
+                Dialogs.text(this@MainActivity, "Home Assistant-adres", store.haUrl, "home.doxima.be", uri = true) { store.haUrl = it; showTab(SETTINGS, true) }
             }
             row("Toegangstoken", if (store.haConfigured || store.haToken.isNotBlank()) "Versleuteld opgeslagen" else "Niet ingesteld", ui.bubble("key", if (store.haToken.isBlank()) Pal.WARN else Pal.ACCENT)) {
-                Dialogs.text(this@MainActivity, "Long-lived access token", "", "Plak de token", secret = true) { store.haToken = it; showTab(3, true) }
+                Dialogs.text(this@MainActivity, "Long-lived access token", "", "Plak de token", secret = true) { store.haToken = it; showTab(SETTINGS, true) }
             }
             info("Maak de token in Home Assistant: je profiel → Beveiliging → Langdurige toegangstokens. Je kunt dezelfde token als bij Doxa gebruiken, of een aparte.", "info")
             buttons("Verbinding testen" to { testHa() })

@@ -66,3 +66,13 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: app/build/outputs/apk/release/Aurora.apk
           generate_release_notes: true
+
+      - name: Publish renders branch
+        if: always() && github.ref == 'refs/heads/main'
+        run: |
+          if ls app/build/renders/*.png >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/r" && cp app/build/renders/*.png "$RUNNER_TEMP/r/"
+            git config user.name ci && git config user.email ci@example.com
+            git checkout --orphan renders-tmp && git rm -rf -q .
+            cp "$RUNNER_TEMP"/r/*.png . && git add *.png && git commit -q -m "renders ${GITHUB_SHA}" && git push -q -f origin HEAD:refs/heads/renders
+          fi

@@ -71,6 +71,17 @@
                 android:value="Gradually brightens the user's smart lights before their alarm" />
         </service>
 
+        <activity android:name=".ui.DetailActivity" android:exported="false" />
+
+        <!-- Movement of the mattress during the night. Needs no permission below 200 samples a second. -->
+        <service
+            android:name=".sleep.SleepService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Measures movement during sleep with the accelerometer, started by the user" />
+        </service>
+
         <receiver android:name=".alarm.AlarmReceiver" android:exported="false" />
         <receiver android:name=".alarm.ActionReceiver" android:exported="false" />
         <receiver android:name=".alarm.BootReceiver" android:exported="true">

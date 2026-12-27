@@ -214,7 +214,7 @@ class ActionReceiver : BroadcastReceiver() {
 
 /** After a reboot, a time change or an update, every alarm is planned again. */
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(ctx: Context, intent: Intent) { Scheduler.scheduleAll(ctx) }
+    override fun onReceive(ctx: Context, intent: Intent) { Scheduler.scheduleAll(ctx); dev.aurora.sleep.SleepService.resume(ctx) }
 }
 
 /** Notifications: ringing, the wake-up check and running timers. */
@@ -224,6 +224,7 @@ object Notes {
     const val CH_TIMERS = "timers"
     const val CH_LIGHTS = "lights"
     const val CH_EARLY = "early"
+    const val CH_SLEEP = "sleep"
     private const val ID_EARLY_BASE = 500
     private const val ID_BED = 3
     const val ID_RING = 1
@@ -249,6 +250,8 @@ object Notes {
             })
         if (nm.getNotificationChannel(CH_LIGHTS) == null) nm.createNotificationChannel(
             NotificationChannel(CH_LIGHTS, "Lampen", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+        if (nm.getNotificationChannel(CH_SLEEP) == null) nm.createNotificationChannel(
+            NotificationChannel(CH_SLEEP, "Slaapmeting", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         if (nm.getNotificationChannel(CH_EARLY) == null) nm.createNotificationChannel(
             NotificationChannel(CH_EARLY, "Komende wekker en bedtijd", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Al wakker? Zet je volgende wekker vooraf uit. En een seintje als het bedtijd is."
@@ -309,6 +312,7 @@ object Notes {
             .setColor(0xFF8B7CF6.toInt())
             .setContentIntent(showAppPi(ctx))
             .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(null, "Slaap meten", dev.aurora.sleep.SleepService.startPi(ctx)).build())
             .build()
         try { ctx.getSystemService(NotificationManager::class.java).notify(ID_BED, n) } catch (e: Exception) { }
     }
@@ -323,7 +327,7 @@ object Notes {
         val list = Store.of(ctx).timers
         val ids = list.map { ID_TIMER_BASE + it.id }.toSet()
         nm.activeNotifications.filter { it.id >= ID_TIMER_BASE && it.id !in ids }.forEach { nm.cancel(it.id) }
-        val open = PendingIntent.getActivity(ctx, 5, Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, 1)
+        val open = PendingIntent.getActivity(ctx, 5, Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_TAB, MainActivity.TIMERS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
         val now = System.currentTimeMillis()
         for (t in list) {
