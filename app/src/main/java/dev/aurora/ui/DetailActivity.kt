@@ -56,15 +56,16 @@ class DetailActivity : Activity() {
         val box = ui.vertical().apply { setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(14)); background = ui.rounded(Pal.CARD, 22) }
         if (n.usable) {
             box.addView(ui.text(SleepText.dur(n.sleepMin), 46f, Pal.TEXT).apply { typeface = Typeface.create("sans-serif-light", Typeface.NORMAL) })
-            box.addView(ui.text("geslapen, van ongeveer ${SleepText.time(n.sleepAt)} tot ${SleepText.time(n.wakeAt)}", 14f, Pal.SUB))
+            box.addView(ui.text((if (n.measured) "geslapen" else "niet aan je telefoon") + ", van ongeveer ${SleepText.time(n.sleepAt)} tot ${SleepText.time(n.wakeAt)}", 14f, Pal.SUB))
         } else SleepText.problem(n.quality)?.let { (t, _) -> box.addView(ui.text(t, 22f, Pal.TEXT, bold = true)) }
         box.addView(NightGraph(this, ui, n), ui.lp(h = ui.dp(170)).apply { topMargin = ui.dp(16) })
-        if (n.usable) box.addView(legend(), ui.lp().apply { topMargin = ui.dp(8) })
+        if (n.measured) box.addView(legend(), ui.lp().apply { topMargin = ui.dp(8) })
         c.addView(box, ui.lp().apply { bottomMargin = ui.dp(12) })
-        SleepText.problem(n.quality)?.let { (_, why) -> ui.card(c) { info(why, "warning", Pal.WARN) } }
+        SleepText.problem(n.quality)?.let { (_, why) -> ui.card(c) { info(why, if (n.usable) "info" else "warning", if (n.usable) Pal.ACCENT else Pal.WARN) } }
 
-        if (n.usable) ui.card(c) {
-            row("Tot je stil lag", "${n.latencyMin} min na het starten van de meting", ui.bubble("hourglass_empty", Pal.ACCENT))
+        if (n.measured) ui.card(c) {
+            if (n.down >= 0) row("Telefoon weggelegd", "${SleepText.time(n.start + n.down * 60_000L)}, ${n.from - n.down} min later lag je stil", ui.bubble("hourglass_empty", Pal.ACCENT))
+            else row("Tot je stil lag", "${n.latencyMin} min na het starten van de meting", ui.bubble("hourglass_empty", Pal.ACCENT))
             row("Rustig geslapen", part(n, n.quietMin), ui.bubble("bedtime", SleepText.QUIET))
             row("Onrustig geslapen", part(n, n.restlessMin), ui.bubble("nights_stay", SleepText.RESTLESS))
             row("Wakker gelegen", "${n.awakeMin} min" + (if (n.awakenings > 0) " · ${n.awakenings} keer langer dan 3 min" else ""), ui.bubble("light_mode", SleepText.AWAKE))

@@ -37,7 +37,7 @@ object SleepText {
         Quality.GOOD -> null
         Quality.GAPS -> "Niet volledig" to "Een deel van de nacht is niet gemeten. Dat deel telt niet mee."
         Quality.SHORT -> "Te kort om iets te zeggen" to "Er is minder dan een uur gemeten."
-        Quality.NO_SIGNAL -> "Geen echte meting" to "Er was bijna geen beweging. Je telefoon lag waarschijnlijk niet op je matras, dus Aurora verzint geen slaaptijd."
+        Quality.ESTIMATE -> "Geschat" to "Je telefoon lag niet op je matras. Dit is de tijd dat je hem niet aanraakte, tot je wekker of tot je hem weer gebruikte. Je echte slaap is meestal iets korter."
         Quality.NO_SLEEP -> "Geen slaap gemeten" to "Er was de hele tijd te veel beweging."
     }
 }
@@ -48,28 +48,32 @@ class NightGraph(ctx: Context, private val ui: Ui, private val night: Night) : V
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Pal.SUB; textSize = 11f * ctx.resources.displayMetrics.scaledDensity }
 
     override fun onDraw(c: Canvas) {
-        val total = night.phases.size
-        if (total == 0) return
+        // A night that started by itself also holds the evening: leave most of that out.
+        val lo = if (night.down >= 0 && night.hasSleep) maxOf(0, night.down - 20) else 0
+        val hi = if (night.down >= 0 && night.hasSleep) minOf(night.phases.size, night.to + 20) else night.phases.size
+        val total = hi - lo
+        if (total <= 0) return
+        val begin = night.start + lo * 60_000L
         val h = height - ui.dpf(20f)
         val bars = (width / ui.dpf(5f)).toInt().coerceIn(1, total)
         val bw = width.toFloat() / bars
         for (i in 0 until bars) {
-            val a = i * total / bars
-            val b = maxOf(a + 1, (i + 1) * total / bars)
+            val a = lo + i * total / bars
+            val b = maxOf(a + 1, lo + (i + 1) * total / bars)
             val part = night.phases.subList(a, b)
             val phase = listOf(Phase.AWAKE, Phase.RESTLESS, Phase.QUIET).firstOrNull { x -> part.count { it == x } * (if (x == Phase.AWAKE) 5 else 3) >= part.size } ?: Phase.MISSING
             val peak = (a until b).maxOf { night.moving[it] } / 60f
             val f = 0.12f + 0.88f * Math.sqrt(peak.toDouble()).toFloat()
             // No real measurement: grey, so it never looks like good sleep.
-            p.color = if (night.usable) SleepText.color(phase) else Pal.SUB.alpha(0x80)
+            p.color = if (night.measured) SleepText.color(phase) else if (night.usable && a in night.from until night.to) Pal.ACCENT.alpha(0xB0) else Pal.SUB.alpha(0x80)
             c.drawRoundRect(i * bw, h * (1 - f), (i + 1) * bw - ui.dpf(1.5f), h, ui.dpf(1.5f), ui.dpf(1.5f), p)
         }
         // Whole hours underneath.
         val every = if (total > 420) 2 else 1
         val zone = ZoneId.systemDefault()
-        var t = Instant.ofEpochMilli(night.start).atZone(zone).withMinute(0).withSecond(0).withNano(0).plusHours(1)
+        var t = Instant.ofEpochMilli(begin).atZone(zone).withMinute(0).withSecond(0).withNano(0).plusHours(1)
         while (true) {
-            val m = (t.toInstant().toEpochMilli() - night.start) / 60_000f
+            val m = (t.toInstant().toEpochMilli() - begin) / 60_000f
             if (m > total) break
             val s = "%02d".format(t.hour)
             val tw = label.measureText(s)

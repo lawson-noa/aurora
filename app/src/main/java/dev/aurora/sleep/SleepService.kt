@@ -21,6 +21,7 @@ import android.os.SystemClock
 import dev.aurora.R
 import dev.aurora.alarm.Notes
 import dev.aurora.alarm.Ringing
+import dev.aurora.alarm.Store
 import dev.aurora.core.Level
 import dev.aurora.core.MotionMeter
 import dev.aurora.ui.MainActivity
@@ -35,6 +36,9 @@ class SleepService : Service(), SensorEventListener {
         private const val ACTION_START = "dev.aurora.sleep.START"
         private const val ACTION_STOP = "dev.aurora.sleep.STOP"
         private const val CHUNK = 30
+        private const val EXTRA_AUTO = "auto"
+        /** How long after the set time an evening still counts. */
+        private const val HOURS = 6
 
         @Volatile private var current: SleepService? = null
 
@@ -44,6 +48,17 @@ class SleepService : Service(), SensorEventListener {
 
         private fun intent(ctx: Context) = Intent(ctx, SleepService::class.java).setAction(ACTION_START)
         fun start(ctx: Context) { try { ctx.startForegroundService(intent(ctx)) } catch (e: Exception) { } }
+        /** Starts by itself in the evening. Does nothing outside those hours or when you stopped it tonight. */
+        fun auto(ctx: Context) {
+            val st = Store.of(ctx)
+            val s = SleepStore.of(ctx)
+            if (!st.sleepAuto || s.recording != 0L || current != null || !hasSensor(ctx)) return
+            val now = java.time.ZonedDateTime.now()
+            val from = now.minusMinutes(st.sleepFrom.toLong()).toLocalDate().atStartOfDay(now.zone).withHour(st.sleepFrom / 60).withMinute(st.sleepFrom % 60)
+            if (java.time.Duration.between(from, now).toMinutes() !in 0..HOURS * 60L || s.endedAt >= from.toInstant().toEpochMilli()) return
+            try { ctx.startForegroundService(intent(ctx).putExtra(EXTRA_AUTO, true)) } catch (e: Exception) { }
+        }
+
         fun startPi(ctx: Context): PendingIntent = PendingIntent.getForegroundService(ctx, 41, intent(ctx), PendingIntent.FLAG_IMMUTABLE)
 
         /** Picks a night up again after a reboot or when Android stopped the app. */
@@ -64,7 +79,9 @@ class SleepService : Service(), SensorEventListener {
         /** You turned the alarm off. A measurement you only just started keeps going. */
         fun alarmOff(ctx: Context, ring: Long) {
             val from = SleepStore.of(ctx).recording
-            if (from > 0 && ring - from > 30 * 60_000L) finish(ctx, ring)
+            // An alarm in the evening doesn't end a night that Aurora started itself.
+            val least = if (SleepStore.of(ctx).auto(from)) 180 else 30
+            if (from > 0 && ring - from > least * 60_000L) finish(ctx, ring)
         }
 
         fun hasSensor(ctx: Context) = ctx.getSystemService(SensorManager::class.java).getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
@@ -80,6 +97,10 @@ class SleepService : Service(), SensorEventListener {
     private var bufAt = -1
     private var bufLen = 0
     private var ended = false
+    private var auto = false
+    /** Since when the phone has been left alone, and the moment the notification counts from. */
+    private var idleSince = 0L
+    private var shown = 0L
     /** For each of the last 30 minutes: seconds the phone was in use. */
     private val use = IntArray(30)
     private var useMinute = -1
@@ -92,8 +113,10 @@ class SleepService : Service(), SensorEventListener {
         val store = SleepStore.of(this)
         if (intent?.action == ACTION_STOP) { finish(this, 0); if (current == null) stopSelf(); return START_NOT_STICKY }
         if (current === this) { foreground(); return START_STICKY }
-        if (store.recording == 0L && intent?.action == ACTION_START) store.recording = System.currentTimeMillis()
+        if (store.recording == 0L && intent?.action == ACTION_START) store.begin(System.currentTimeMillis(), intent.getBooleanExtra(EXTRA_AUTO, false))
         start = store.recording
+        auto = store.auto(start)
+        idleSince = System.currentTimeMillis(); shown = idleSince
         foreground()
         if (start == 0L) { ended = true; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY }
         current = this
@@ -129,6 +152,10 @@ class SleepService : Service(), SensorEventListener {
             buf[bufLen++] = (if (used) Level.IN_USE else Level.encode(rms)).toByte()
             if (bufLen == CHUNK) flush()
         }
+        val now = System.currentTimeMillis()
+        if (used) idleSince = now
+        // Put down for half a minute: the counter in the notification starts from that moment.
+        else if (auto && idleSince != shown && now - idleSince > 30_000) { shown = idleSince; foreground() }
         val m = s / 60
         if (m != useMinute) { useMinute = m; use[m % 30] = 0 }
         if (used) use[m % 30]++
@@ -158,9 +185,9 @@ class SleepService : Service(), SensorEventListener {
         val stop = PendingIntent.getService(this, 43, Intent(this, SleepService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, Notes.CH_SLEEP)
             .setSmallIcon(R.drawable.ic_stat_alarm)
-            .setContentTitle("Slaap wordt gemeten")
-            .setContentText("Leg je telefoon op je matras, naast je kussen.")
-            .setWhen(if (start > 0) start else System.currentTimeMillis()).setShowWhen(true).setUsesChronometer(true)
+            .setContentTitle(if (auto) "Slaapteller" else "Slaap wordt gemeten")
+            .setContentText(if (auto) "Telt sinds je je telefoon weglegde." else "Leg je telefoon op je matras, naast je kussen.")
+            .setWhen(if (auto) shown else if (start > 0) start else System.currentTimeMillis()).setShowWhen(true).setUsesChronometer(true)
             .setOngoing(true).setOnlyAlertOnce(true)
             .setColor(0xFFFFA26B.toInt())
             .setContentIntent(open)

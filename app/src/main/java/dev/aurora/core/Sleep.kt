@@ -66,8 +66,8 @@ enum class Quality {
     GAPS,
     /** Not enough data to say anything. */
     SHORT,
-    /** Hardly any movement at all: the phone wasn't in the bed. */
-    NO_SIGNAL,
+    /** The phone wasn't in the bed: only how long you left it alone. An estimate, and shown as one. */
+    ESTIMATE,
     /** Never still long enough to be asleep. */
     NO_SLEEP,
 }
@@ -86,10 +86,13 @@ class Night(
     val moves: Int,
     /** Times awake for 3 minutes or more after falling asleep. */
     val awakenings: Int,
+    /** Minute you put the phone down, when Aurora started by itself. -1 otherwise. */
+    val down: Int = -1,
 ) {
     val hasSleep get() = from in 0 until to
-    /** True when the numbers may be shown as a measurement. */
-    val usable get() = hasSleep && (quality == Quality.GOOD || quality == Quality.GAPS)
+    val measured get() = hasSleep && (quality == Quality.GOOD || quality == Quality.GAPS)
+    /** True when there is a number to show, measured or estimated. */
+    val usable get() = measured || hasSleep && quality == Quality.ESTIMATE
     private fun inSleep(p: (Phase) -> Boolean) = if (hasSleep) phases.subList(from, to).count(p) else 0
     val sleepMin get() = inSleep { it == Phase.QUIET || it == Phase.RESTLESS }
     val quietMin get() = inSleep { it == Phase.QUIET }
@@ -125,16 +128,43 @@ object SleepAnalysis {
         return max(f * 2.5, f + 0.01)
     }
 
-    /** [ring] = when the alarm first rang (epoch ms); what comes after is not sleep. 0 = no alarm. */
-    fun analyse(start: Long, raw: ByteArray, ring: Long = 0): Night {
+    /** Shortest time without the phone that can be a night. */
+    private const val REST = 120
+
+    /**
+     * The longest stretch you left the phone alone, in minutes (end exclusive). Checking the time
+     * in the middle of the night doesn't cut it in two; using the phone in the evening does.
+     */
+    fun rest(used: BooleanArray): IntRange {
+        val n = used.size
+        // Uses, where short pauses in between still belong to the same use.
+        val uses = ArrayList<IntArray>()
+        for (m in 0 until n) if (used[m]) { val l = uses.lastOrNull(); if (l != null && m - l[1] <= 10) l[1] = m + 1 else uses += intArrayOf(m, m + 1) }
+        val spans = ArrayList<IntArray>()
+        var at = 0
+        for (u in uses) { spans += intArrayOf(at, u[0]); at = u[1] }
+        spans += intArrayOf(at, n)
+        var i = 0
+        while (i + 1 < spans.size) {
+            val a = spans[i]; val b = spans[i + 1]
+            if (b[0] - a[1] <= 5 && a[1] - a[0] >= REST && b[1] - b[0] >= REST) { a[1] = b[1]; spans.removeAt(i + 1) } else i++
+        }
+        val best = spans.maxBy { it[1] - it[0] }
+        return best[0] until best[1]
+    }
+
+    /**
+     * [ring] = when the alarm first rang (epoch ms); what comes after is not sleep. 0 = no alarm.
+     * [auto] = Aurora started by itself in the evening, so the night begins when you put the phone down.
+     */
+    fun analyse(start: Long, raw: ByteArray, ring: Long = 0, auto: Boolean = false): Night {
         val secs = if (ring > start) minOf(raw.size.toLong(), (ring - start) / 1000).toInt() else raw.size
         val mins = secs / 60
         val limit = threshold(raw)
         val moving = IntArray(mins)
         val missing = BooleanArray(mins)
         val used = BooleanArray(mins)
-        var moves = 0
-        var lastMove = -100
+        val moved = BooleanArray(mins * 60)
         for (m in 0 until mins) {
             var miss = 0
             for (s in m * 60 until m * 60 + 60) {
@@ -144,16 +174,26 @@ object SleepAnalysis {
                     v == Level.IN_USE -> { moving[m]++; used[m] = true }
                     Level.decode(v) > limit -> {
                         moving[m]++
-                        // The first minutes are you putting the phone down.
-                        if (s >= 180 && s - lastMove > 10) moves++
-                        lastMove = s
+                        moved[s] = true
                     }
                 }
             }
             missing[m] = miss > 30
         }
-        val measured = missing.count { !it }
-        fun night(q: Quality, p: List<Phase>, a: Int = -1, b: Int = -1, wakes: Int = 0) = Night(start, q, p, moving, a, b, moves, wakes)
+        val alone = rest(used)
+        val begin = if (auto) alone.first else 0
+        val end = if (auto) alone.last + 1 else mins
+        val measured = (begin until end).count { !missing[it] }
+        var moves = 0
+        var lastMove = -100
+        // The first minutes are you putting the phone down.
+        for (s in begin * 60 until end * 60) if (moved[s]) { if (s >= begin * 60 + 180 && s - lastMove > 10) moves++; lastMove = s }
+        fun night(q: Quality, p: List<Phase>, a: Int = -1, b: Int = -1, wakes: Int = 0) = Night(start, q, p, moving, a, b, moves, wakes, if (auto) begin else -1)
+        // Not in the bed: count from your last touch to the first one in the morning, or the alarm.
+        fun estimate(p: List<Phase>): Night {
+            val gone = alone.count { missing[it] }
+            return if (alone.last + 1 - alone.first - gone < REST || gone > 30) night(Quality.SHORT, p) else night(Quality.ESTIMATE, p.mapIndexed { m, x -> if (x == Phase.MISSING) x else if (used[m]) Phase.AWAKE else Phase.QUIET }, alone.first, alone.last + 1)
+        }
 
         val awake = BooleanArray(mins) { m ->
             var d = 0.0
@@ -183,12 +223,12 @@ object SleepAnalysis {
         }
         if (measured < 60) return night(Quality.SHORT, phases)
         // Everybody turns over a few times an hour. (Almost) nothing at all means: not in the bed.
-        if (measured >= 120 && moves * 60.0 / measured < 1.0) return night(Quality.NO_SIGNAL, phases)
+        if (measured >= 120 && moves * 60.0 / measured < 1.0) return estimate(phases)
 
         fun asleep(m: Int) = phases[m] == Phase.QUIET || phases[m] == Phase.RESTLESS
-        val from = (0..mins - 15).firstOrNull { m -> asleep(m) && (m until m + 15).count { asleep(it) } >= 14 }
-            ?: return night(Quality.NO_SLEEP, phases)
-        val to = (mins - 1 downTo from).first { asleep(it) } + 1
+        val from = (begin..end - 15).firstOrNull { m -> asleep(m) && (m until m + 15).count { asleep(it) } >= 14 }
+            ?: return if (auto) estimate(phases) else night(Quality.NO_SLEEP, phases)
+        val to = (end - 1 downTo from).first { asleep(it) } + 1
         var wakes = 0
         var run = 0
         for (m in from until to) if (phases[m] == Phase.AWAKE) { if (++run == 3) wakes++ } else run = 0

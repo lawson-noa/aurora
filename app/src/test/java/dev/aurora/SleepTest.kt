@@ -59,9 +59,32 @@ class SleepTest {
         assertEquals(0, n.awakenings); assertTrue("moves ${n.moves}", n.moves in 25..80)
     }
 
-    @Test fun nightstandGivesNoSleep() {
+    private fun use(raw: ByteArray, vararg m: IntRange) = raw.also { for (r in m) for (s in r.first * 60 until (r.last + 1) * 60) it[s] = Level.IN_USE.toByte() }
+
+    @Test fun nightstandIsAnEstimate() {
         val n = SleepAnalysis.analyse(t0, FakeNight.raw(480, listOf(0..1), turns = false))
-        assertEquals(Quality.NO_SIGNAL, n.quality); assertFalse(n.usable)
+        assertEquals(Quality.ESTIMATE, n.quality); assertTrue(n.usable); assertFalse(n.measured)
+    }
+
+    /** 21:00 start, last touch 23:00, a look at the clock at 3:00, used again at 7:00. */
+    @Test fun countsByItselfFromTheLastTouch() {
+        val n = SleepAnalysis.analyse(t0, use(FakeNight.raw(660, emptyList(), turns = false), 0..40, 70..119, 360..361, 600..659), auto = true)
+        assertEquals(Quality.ESTIMATE, n.quality); assertEquals(120, n.from); assertEquals(600, n.to); assertEquals(120, n.down)
+        assertTrue("sleep ${n.sleepMin}", n.sleepMin in 470..479)
+        // The alarm ends it, even if you don't touch the phone.
+        assertEquals(510, SleepAnalysis.analyse(t0, use(FakeNight.raw(660, emptyList(), turns = false), 0..119), t0 + 510 * 60_000L, true).to)
+    }
+
+    @Test fun byItselfOnTheMattressIsMeasured() {
+        val n = SleepAnalysis.analyse(t0, use(FakeNight.raw(640, listOf(120..139, 630..639), seed = 9), 0..119), auto = true)
+        assertEquals(Quality.GOOD, n.quality); assertEquals(120, n.down); assertTrue("from ${n.from}", n.from in 138..150); assertTrue("to ${n.to}", n.to in 626..632)
+    }
+
+    @Test fun anEveningInUseIsNoNight() {
+        assertEquals(Quality.SHORT, SleepAnalysis.analyse(t0, use(FakeNight.raw(240, emptyList(), turns = false), 0..60, 100..140, 200..239), auto = true).quality)
+        assertEquals(0 until 0, SleepAnalysis.rest(BooleanArray(0))); assertEquals(0, SleepAnalysis.rest(BooleanArray(50) { true }).count())
+        // Long use in the night is being awake: only the longest part counts.
+        assertEquals(131 until 500, SleepAnalysis.rest(BooleanArray(500) { it in 120..130 }))
     }
 
     @Test fun shortEmptyAndRestless() {

@@ -43,6 +43,10 @@ class Store private constructor(ctx: Context) {
         get() = sp.getInt("awake_pending", -1)
         set(v) = sp.edit().putInt("awake_pending", v).commit().let { }
 
+    /** Measure every night without being asked, from [sleepFrom] (minutes after midnight). */
+    var sleepAuto: Boolean get() = sp.getBoolean("sleep_auto", true); set(v) = sp.edit().putBoolean("sleep_auto", v).apply()
+    var sleepFrom: Int get() = sp.getInt("sleep_from", 21 * 60); set(v) = sp.edit().putInt("sleep_from", v).apply()
+
     /** Notice by yourself that the user is up (walking, using the phone) and skip the check. */
     var awakeAuto: Boolean get() = sp.getBoolean("awake_auto", true); set(v) = sp.edit().putBoolean("awake_auto", v).apply()
 

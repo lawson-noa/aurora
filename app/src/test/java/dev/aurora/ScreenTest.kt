@@ -59,7 +59,7 @@ class ScreenTest {
     }
 
     @Test fun screens() {
-        assertTrue(shot(main(MainActivity.SLEEP), "1_slaap_leeg", 1560).contains("Ik ga slapen"))
+        assertTrue(shot(main(MainActivity.SLEEP), "1_slaap_leeg", 1560).contains("Nu al beginnen"))
 
         record(at(4, 23, 10), FakeNight.raw(470, listOf(0..14, 300..310), seed = 3))
         record(at(3, 23, 30), FakeNight.raw(460, listOf(0..1), turns = false, seed = 4))
@@ -70,12 +70,36 @@ class ScreenTest {
         val d = Robolectric.buildActivity(DetailActivity::class.java, Intent().putExtra(DetailActivity.EXTRA_NIGHT, last)).setup().get()
         assertTrue(shot(d, "3_nacht", 2100).contains("Wakker gelegen"))
         val bad = Robolectric.buildActivity(DetailActivity::class.java, Intent().putExtra(DetailActivity.EXTRA_NIGHT, at(3, 23, 30))).setup().get()
-        assertTrue(shot(bad, "4_nachtkastje", 1560).contains("Geen echte meting"))
+        assertTrue(shot(bad, "4_nachtkastje", 1560).contains("niet aan je telefoon"))
 
         val mins = listOf(9, 2, 10, 19, 9, 31, 9)
         Store.of(app).history = mins.mapIndexed { i, m -> val r = at(7L - i, 7, 0); "$r|${r + m * 60_000L + 5000}|${m / 9}" }
         assertTrue(shot(main(0), "5_opstaan", 1700).contains("Prima"))
         shot(Robolectric.buildActivity(DetailActivity::class.java).setup().get(), "6_opstaan_detail", 1560)
+    }
+
+    @Test fun countsEveryNightByItself() {
+        val s = SleepStore.of(app); val st = Store.of(app)
+        Shadows.shadowOf(app.getSystemService(android.hardware.SensorManager::class.java)).addSensor(org.robolectric.shadows.ShadowSensor.newInstance(android.hardware.Sensor.TYPE_ACCELEROMETER))
+        fun started() = Shadows.shadowOf(app).let { a -> generateSequence { a.nextStartedService }.any { it.getBooleanExtra("auto", false) } }
+        val now = java.time.LocalTime.now(); started()
+        st.sleepFrom = (now.hour * 60 + now.minute + 1440 - 60) % 1440; s.recording = 0
+        if (s.endedAt < System.currentTimeMillis() - 3600_000L) { SleepService.auto(app); assertTrue(started()) }
+        st.sleepFrom = (now.hour * 60 + now.minute + 60) % 1440; SleepService.auto(app); org.junit.Assert.assertFalse(started())
+        // Stopped tonight: stays off. Switched off: never.
+        st.sleepFrom = (now.hour * 60 + now.minute + 1440 - 60) % 1440; s.begin(System.currentTimeMillis() - 1000, true); s.finish(0); SleepService.auto(app); org.junit.Assert.assertFalse(started())
+        dev.aurora.alarm.Scheduler.night(app); val am = Shadows.shadowOf(app.getSystemService(android.app.AlarmManager::class.java)); assertTrue(am.scheduledAlarms.isNotEmpty())
+
+        val from = System.currentTimeMillis() - 600 * 60_000L; val raw = FakeNight.raw(600, emptyList(), turns = false)
+        for (i in 0 until 100 * 60) raw[i] = dev.aurora.core.Level.IN_USE.toByte(); for (i in 590 * 60 until 600 * 60) raw[i] = dev.aurora.core.Level.IN_USE.toByte()
+        s.begin(from, true); s.write(from, 0, raw, raw.size)
+        // An alarm in the evening leaves it running.
+        SleepService.alarmOff(app, from + 60 * 60_000L); assertTrue(s.recording > 0)
+        assertTrue(shot(main(MainActivity.SLEEP), "a_tot_nu_toe", 1700).let { "Ik ben op" in it && "8 u 1" in it })
+        SleepService.finish(app, 0); val n = s.night(from)!!; assertEquals(100, n.from); assertEquals(590, n.to)
+        assertTrue(shot(main(MainActivity.SLEEP), "b_geschat", 1700).contains("geschat"))
+        shot(Robolectric.buildActivity(DetailActivity::class.java, Intent().putExtra(DetailActivity.EXTRA_NIGHT, from)).setup().get(), "c_geschat_nacht", 1560)
+        s.delete(from)
     }
 
     @Test fun gettingUpCancelsTheAwakeCheck() {

@@ -26,6 +26,7 @@ object Scheduler {
     const val TIMER = 6
     const val PRE = 7
     const val BED = 8
+    const val NIGHT = 9
 
     const val EXTRA_ID = "id"
     const val EXTRA_KIND = "kind"
@@ -36,6 +37,7 @@ object Scheduler {
         TIMER -> 1_000_000 + id
         PRE -> 2_000_000 + id
         BED -> 3_000_000 + id
+        NIGHT -> 4_000_000 + id
         else -> id * 8 + kind
     }
 
@@ -89,6 +91,18 @@ object Scheduler {
         val now = System.currentTimeMillis()
         s.timers.filter { it.running }.forEach { exact(ctx, maxOf(it.endAt, now + 1000), pi(ctx, TIMER, it.id)) }
         Notes.timers(ctx)
+        night(ctx)
+    }
+
+    /** The moment the sleep counter starts by itself, every evening. */
+    fun night(ctx: Context) {
+        cancel(ctx, NIGHT, 0)
+        val s = Store.of(ctx)
+        if (!s.sleepAuto) return
+        val now = ZonedDateTime.now()
+        var at = now.toLocalDate().atTime(s.sleepFrom / 60, s.sleepFrom % 60).atZone(now.zone)
+        if (!at.isAfter(now)) at = at.plusDays(1)
+        exact(ctx, at.toInstant().toEpochMilli(), pi(ctx, NIGHT, 0))
     }
 
     /** Everything for an alarm, e.g. when it's deleted. */
@@ -118,6 +132,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val kind = intent.getIntExtra(Scheduler.EXTRA_KIND, -1)
         val store = Store.of(ctx)
         when (kind) {
+            Scheduler.NIGHT -> { dev.aurora.sleep.SleepService.auto(ctx); Scheduler.night(ctx) }
             Scheduler.PRE -> {
                 val a = store.alarm(id) ?: return
                 Schedule.next(a, ZonedDateTime.now())?.let { Notes.early(ctx, a, it.toInstant().toEpochMilli()) }
@@ -215,7 +230,7 @@ class ActionReceiver : BroadcastReceiver() {
 
 /** After a reboot, a time change or an update, every alarm is planned again. */
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(ctx: Context, intent: Intent) { Scheduler.scheduleAll(ctx); dev.aurora.sleep.SleepService.resume(ctx) }
+    override fun onReceive(ctx: Context, intent: Intent) { Scheduler.scheduleAll(ctx); dev.aurora.sleep.SleepService.resume(ctx); dev.aurora.sleep.SleepService.auto(ctx) }
 }
 
 /** Notifications: ringing, the wake-up check and running timers. */

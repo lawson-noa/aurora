@@ -75,7 +75,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putInt(EXTRA_TAB, tab) }
 
-    override fun onResume() { super.onResume(); SleepService.resume(this); showTab(tab, keepScroll = true); main.post(tick) }
+    override fun onResume() { super.onResume(); SleepService.resume(this); SleepService.auto(this); Scheduler.night(this); showTab(tab, keepScroll = true); main.post(tick) }
     override fun onPause() { main.removeCallbacks(tick); super.onPause() }
 
     private val tick = object : Runnable {
@@ -315,35 +315,45 @@ class MainActivity : Activity() {
         }
         fun light(s: String, size: Float) = ui.text(s, size, Color.WHITE).apply { typeface = android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL) }
         if (from > 0) {
-            hero.addView(ui.text("METING LOOPT SINDS ${SleepText.time(from)}", 13f, 0xE6FFFFFF.toInt(), bold = true).apply { letterSpacing = 0.06f })
+            val auto = sleep.auto(from)
+            val sofar = if (auto) sleep.sofar()?.takeIf { it.usable } else null
+            hero.addView(ui.text(if (!auto) "METING LOOPT SINDS ${SleepText.time(from)}" else if (sofar != null) "TOT NU TOE" else "SLAAPTELLER STAAT KLAAR", 13f, 0xE6FFFFFF.toInt(), bold = true).apply { letterSpacing = 0.06f })
             val time = light("", 46f)
             hero.addView(time)
             val live = LiveGraph(this, ui) { SleepService.liveLevels() }
             hero.addView(live, ui.lp(h = ui.dp(64)).apply { topMargin = ui.dp(6) })
-            hero.addView(ui.text("Dit voelt je telefoon nu. Klop op je matras: zie je de lijn springen, dan ligt hij goed.", 13.5f, 0xE6FFFFFF.toInt()), ui.lp().apply { topMargin = ui.dp(8); bottomMargin = ui.dp(14) })
-            hero.addView(ui.pill("Stoppen", filled = true) { SleepService.finish(this, 0); showTab(SLEEP) })
+            hero.addView(ui.text(if (sofar != null) "Van ${SleepText.time(sofar.sleepAt)} tot ${SleepText.time(sofar.wakeAt)}" + (if (sofar.measured) "." else ", geschat.") + " Je wekker stopt de teller, of tik hieronder als je op bent."
+                else if (auto) "Leg je telefoon weg en hij telt vanzelf. Op je matras meet hij echt, op je nachtkastje schat hij." else "Dit voelt je telefoon nu. Klop op je matras: zie je de lijn springen, dan ligt hij goed.", 13.5f, 0xE6FFFFFF.toInt()), ui.lp().apply { topMargin = ui.dp(8); bottomMargin = ui.dp(14) })
+            hero.addView(ui.pill(if (sofar != null) "Ik ben op" else "Stoppen", filled = true) { SleepService.finish(this, 0); showTab(SLEEP) })
             ui.bind {
-                time.text = SleepText.dur(((System.currentTimeMillis() - from) / 60_000).toInt().coerceAtLeast(0))
+                time.text = if (sofar != null) SleepText.dur(sofar.sleepMin) else if (auto) "Slaap wel" else SleepText.dur(((System.currentTimeMillis() - from) / 60_000).toInt().coerceAtLeast(0))
                 live.invalidate()
                 // Your alarm or a long time awake can end it while this screen is open.
                 if (sleep.recording == 0L) main.post { if (tab == SLEEP) showTab(SLEEP) }
             }
         } else {
-            hero.addView(ui.text("VANNACHT METEN", 13f, 0xE6FFFFFF.toInt(), bold = true).apply { letterSpacing = 0.06f })
+            hero.addView(ui.text(if (store.sleepAuto) "BEGINT VANZELF OM %02d:%02d".format(store.sleepFrom / 60, store.sleepFrom % 60) else "VANNACHT METEN", 13f, 0xE6FFFFFF.toInt(), bold = true).apply { letterSpacing = 0.06f })
             hero.addView(light("Slaap wel", 38f))
-            hero.addView(ui.text("Leg je telefoon op je matras naast je kussen, scherm naar beneden en liefst aan de lader. Niet onder je kussen of deken: dan wordt hij te warm. Je wekker stopt de meting vanzelf.", 13.5f, 0xE6FFFFFF.toInt()),
+            hero.addView(ui.text((if (store.sleepAuto) "Je hoeft niets te doen. Wil je echt meten in plaats van schatten? " else "") + "Leg je telefoon op je matras naast je kussen, scherm naar beneden en liefst aan de lader. Niet onder je kussen of deken: dan wordt hij te warm. Je wekker stopt de meting vanzelf.", 13.5f, 0xE6FFFFFF.toInt()),
                 ui.lp().apply { topMargin = ui.dp(6); bottomMargin = ui.dp(14) })
-            hero.addView(ui.pill("Ik ga slapen", filled = true) {
+            hero.addView(ui.pill(if (store.sleepAuto) "Nu al beginnen" else "Ik ga slapen", filled = true) {
                 if (!SleepService.hasSensor(this)) Toast.makeText(this, "Deze telefoon heeft geen bewegingssensor.", Toast.LENGTH_LONG).show()
                 else { SleepService.start(this); main.postDelayed({ if (tab == SLEEP) showTab(SLEEP) }, 400) }
             })
         }
         c.addView(hero, ui.lp().apply { bottomMargin = ui.dp(12) })
 
+        ui.card(c) {
+            switch("Elke nacht vanzelf", "Telt vanaf je laatste aanraking tot je wekker of tot je je telefoon weer gebruikt", { store.sleepAuto }) { store.sleepAuto = it; Scheduler.night(this@MainActivity); showTab(SLEEP, true) }
+            if (store.sleepAuto) row("Vanaf %02d:%02d".format(store.sleepFrom / 60, store.sleepFrom % 60), "Vóór dit uur telt niets als slaap", ui.bubble("schedule", Pal.ACCENT)) {
+                android.app.TimePickerDialog(this@MainActivity, Dialogs.theme(), { _, h, mi -> store.sleepFrom = h * 60 + mi; Scheduler.night(this@MainActivity); SleepService.auto(this@MainActivity); showTab(SLEEP, true) }, store.sleepFrom / 60, store.sleepFrom % 60, true).show()
+            }
+        }
+
         val nights = sleep.starts().take(30).mapNotNull { sleep.night(it) }
         if (nights.isEmpty()) {
             ui.card(c) {
-                info("Aurora meet de bewegingen van je matras, elke seconde, en rekent daar je slaap uit. Kan hij niets meten, dan zegt hij dat ook.", "info", Pal.ACCENT)
+                info("Aurora meet de bewegingen van je matras, elke seconde, en rekent daar je slaap uit. Ligt hij ergens anders, dan telt hij hoelang je hem niet aanraakte en staat erbij dat het geschat is.", "info", Pal.ACCENT)
                 info("Alles blijft op je telefoon. Geen microfoon, geen internet.", "verified", Pal.GOOD)
             }
             return
@@ -359,8 +369,8 @@ class MainActivity : Activity() {
         box.addView(ui.text("LAATSTE NACHT · " + SleepText.date(n.start).uppercase(), 12.5f, Pal.ACCENT, bold = true).apply { letterSpacing = 0.06f })
         if (n.usable) {
             box.addView(ui.text(SleepText.dur(n.sleepMin), 40f, Pal.TEXT).apply { typeface = android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL) })
-            box.addView(ui.text("${SleepText.time(n.sleepAt)} tot ${SleepText.time(n.wakeAt)} · ${n.awakeMin} min wakker · ${n.moves}× bewogen", 13.5f, Pal.SUB))
-            SleepText.problem(n.quality)?.let { (t, _) -> box.addView(ui.text(t, 13.5f, Pal.WARN)) }
+            box.addView(ui.text("${SleepText.time(n.sleepAt)} tot ${SleepText.time(n.wakeAt)}" + if (n.measured) " · ${n.awakeMin} min wakker · ${n.moves}× bewogen" else " · geschat, telefoon niet op je matras", 13.5f, Pal.SUB))
+            if (n.measured) SleepText.problem(n.quality)?.let { (t, _) -> box.addView(ui.text(t, 13.5f, Pal.WARN)) }
         } else SleepText.problem(n.quality)?.let { (t, why) ->
             box.addView(ui.text(t, 20f, Pal.TEXT, bold = true), ui.lp().apply { topMargin = ui.dp(4) })
             box.addView(ui.text(why, 13.5f, Pal.SUB))
@@ -371,14 +381,14 @@ class MainActivity : Activity() {
         val good = nights.filter { it.usable }.take(7)
         if (good.size >= 2) ui.card(c) {
             val avg = good.map { it.sleepMin }.average().toInt()
-            row("Gemiddeld ${SleepText.dur(avg)}", "Je laatste ${good.size} gemeten nachten" + (if (store.sleepGoalMin > 0) " · doel ${Dialogs.minutes(store.sleepGoalMin)}" else ""),
+            row("Gemiddeld ${SleepText.dur(avg)}", "Je laatste ${good.size} nachten" + (if (store.sleepGoalMin > 0) " · doel ${Dialogs.minutes(store.sleepGoalMin)}" else ""),
                 ui.bubble("bedtime", if (store.sleepGoalMin == 0 || avg >= store.sleepGoalMin - 30) SleepText.QUIET else SleepText.RESTLESS))
         }
         if (nights.size > 1) {
             ui.section(c, "Vorige nachten")
             ui.card(c) {
                 for (o in nights.drop(1)) row(SleepText.date(o.start).replaceFirstChar { it.uppercase() },
-                    if (o.usable) "${SleepText.dur(o.sleepMin)} · ${SleepText.time(o.sleepAt)} tot ${SleepText.time(o.wakeAt)}" else SleepText.problem(o.quality)?.first,
+                    if (o.usable) "${SleepText.dur(o.sleepMin)} · ${SleepText.time(o.sleepAt)} tot ${SleepText.time(o.wakeAt)}" + (if (o.measured) "" else " · geschat") else SleepText.problem(o.quality)?.first,
                     ui.bubble("bedtime", if (o.usable) SleepText.QUIET else Pal.SUB)) { open(o) }
             }
         }
